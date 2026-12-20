@@ -389,12 +389,33 @@ async function renderGlobal() {
     <label>Warn me when free disk space drops below (GB)<input id="minfree" type="number" min="1" value="${esc(j.health?.minFreeGB ?? 20)}"></label>
     <div class="grid">${EVENTS.map(([k, n]) => `<label class="chk"><input type="checkbox" data-ev="${k}" ${j.discord.events?.[k] ? 'checked' : ''}>${n}</label>`).join('')}</div>
     <div class="row"><button class="go">Save</button><button type="button" id="wtest">Send test message</button></div></form>
+  <form class="card stack" id="botf"><h2>Discord bot (commands)</h2>
+    <p class="mute">Adds <code>/status</code>, <code>/players</code>, <code>/start</code>, <code>/stop</code>, <code>/restart</code>, <code>/backup</code> and <code>/say</code> to your Discord server. Status and players work for everyone; the rest only for admins.</p>
+    <p><b>${{ online: '🟢 Online', connecting: '🟡 Connecting…', error: '🔴 Needs attention', off: '⚪ Off' }[j.bot.state] || j.bot.state}</b>${j.bot.user ? ` as <b>${esc(j.bot.user)}</b>` : ''}${j.bot.state === 'online' ? ` · in ${j.bot.guilds} Discord server${j.bot.guilds === 1 ? '' : 's'}` : ''}</p>
+    ${j.bot.error ? `<p class="${j.bot.state === 'error' ? 'badc' : 'warnc'}">${esc(j.bot.error)}</p>` : ''}
+    ${j.bot.invite ? `<p><a class="btn sm go" href="${esc(j.bot.invite)}" target="_blank" rel="noopener">Add the bot to your Discord server</a></p>` : ''}
+    <label>Bot token<input id="btok" type="password" autocomplete="off" placeholder="${j.bot.hasToken ? 'Saved. Paste a new one only to replace it.' : 'Paste the token from the Developer Portal'}"><span class="hint">Kept on this PC only. Treat it like a password.</span></label>
+    <label>Admin role ID<input id="brole" value="${esc(j.bot.adminRoleId || '')}" placeholder="e.g. 112233445566778899" inputmode="numeric"><span class="hint">People with this role can use the control commands. Discord server admins always can.</span></label>
+    <div class="row"><button class="go">Save bot settings</button>${j.bot.hasToken ? '<button type="button" class="ghost" id="brm">Remove bot</button>' : ''}</div>
+    <details><summary style="cursor:pointer;font-weight:600;min-height:32px">How to set up the bot (about 5 minutes)</summary><ol style="margin:8px 0 0;padding-left:20px;line-height:1.7">
+      <li>Go to <a href="https://discord.com/developers/applications" target="_blank" rel="noopener">discord.com/developers/applications</a> and click <b>New Application</b>. Name it, e.g. "Server Console".</li>
+      <li>Open <b>Bot</b> on the left, click <b>Reset Token</b>, and copy the token. Paste it above and click Save. (No "Privileged Gateway Intents" are needed.)</li>
+      <li>When the status above says Online, click <b>Add the bot to your Discord server</b> and pick your server.</li>
+      <li>For the admin role: in Discord, turn on <b>User Settings → Advanced → Developer Mode</b>, then <b>Server Settings → Roles</b>, right-click your role (e.g. "Server Admin") → <b>Copy Role ID</b>, paste it above, Save.</li>
+      <li>Type <code>/status</code> in any channel. The commands can take a minute to appear the first time.</li></ol></details>
+  </form>
+  <div class="card"><div class="head2"><h2>Activity</h2><button class="sm ghost" id="actr">Refresh</button></div><p class="mute" style="font-size:13px">Who started, stopped, backed up or changed things, from this page or Discord.</p><div class="list" id="actl"><p class="empty">Loading…</p></div></div>
   <form class="card stack" id="pwf"><h2>Change password</h2><div class="grid"><label>Current password<input type="password" id="op" autocomplete="current-password" required></label><label>New password<input type="password" id="np" autocomplete="new-password" minlength="6" required></label></div><div><button class="go">Change password</button></div><p class="mute" style="font-size:13px">This logs out every other device.</p></form></main>`;
   bindTop();
   $('#back').onclick = () => S.servers.length ? openServer(S.cur || S.servers[0].id) : renderWizard();
   $('#dset').onsubmit = tryIt(async e => { e.preventDefault(); const events = {}; $$('[data-ev]').forEach(c => events[c.dataset.ev] = c.checked);
     await api('PUT', '/api/settings', { discord: { webhook: $('#wh').value, statusWebhook: $('#swh').value, address: $('#addr').value, liveStatus: $('#live').checked, events }, health: { minFreeGB: +$('#minfree').value } }); toast('Discord settings saved'); });
   $('#wtest').onclick = tryIt(async () => { const w = $('#wh').value || $('#swh').value; if (!w) throw new Error('Paste a webhook URL first.'); await api('POST', '/api/discord-test', { webhook: w }); toast('Test message sent. Check your Discord channel.'); });
+  $('#botf').onsubmit = tryIt(async e => { e.preventDefault(); await api('PUT', '/api/settings', { bot: { token: $('#btok').value, adminRoleId: $('#brole').value } }); toast('Bot settings saved'); setTimeout(() => $('#botf') && renderGlobal(), 3000); });
+  $('#brm') && ($('#brm').onclick = tryIt(async () => { if (!await confirmDlg('Remove the Discord bot?', 'The bot goes offline and its token is deleted from this PC. You can add it again later.', 'Remove bot', 'stop')) return; await api('PUT', '/api/settings', { bot: { remove: true } }); toast('Bot removed'); renderGlobal(); }));
+  const loadAct = tryIt(async () => { const a = await api('GET', '/api/activity'), o = $('#actl'); if (!o) return;
+    o.innerHTML = a.items.length ? a.items.slice(0, 100).map(x => `<div><span class="mute" style="font-size:13px;min-width:120px">${esc(fmtDate(x.t))}</span><span class="grow"><b>${esc(x.action)}</b>${x.server ? ' · ' + esc(x.server) : ''}${x.detail ? ` <span class="mute">(${esc(x.detail)})</span>` : ''}</span><span class="mute" style="font-size:13px">${esc(x.who)}</span></div>`).join('') : '<p class="empty">Nothing yet.</p>'; });
+  $('#actr').onclick = loadAct; loadAct();
   $('#pwf').onsubmit = tryIt(async e => { e.preventDefault(); await api('PUT', '/api/settings', { oldPassword: $('#op').value, newPassword: $('#np').value }); toast('Password changed'); e.target.reset(); });
 }
 

@@ -3,7 +3,7 @@
 One program on your Windows PC that runs and watches your Minecraft servers,
 controlled from a browser (PC or phone) and from Discord.
 
-## Phase 1: one app instead of three ✅ (this release)
+## Phase 1: one app instead of three ✅
 - Live Discord status message per server that edits itself (replaces ServerCheck.ps1),
   reusing the message ServerCheck.ps1 already posted.
 - Discord alerts: up, stopped, crashed (with the reason), join/leave, backup, daily restart, lag, low disk.
@@ -13,9 +13,9 @@ controlled from a browser (PC or phone) and from Discord.
 - Right Java per pack, NeoForge auto-install after pack updates, start with the console,
   daily restart with backup while the server is off, port clash protection.
 
-## Phase 2: control from Discord
+## Phase 2: control from Discord ✅
 - A Discord bot (built on Node's own WebSocket, no packages): `/status`, `/players`,
-  `/start`, `/stop`, `/restart`, `/backup`, `/say`, `/update check`.
+  `/start`, `/stop`, `/restart`, `/backup`, `/say`. (`/update check` comes with phase 3.)
 - Control commands only for an admin role you choose; everyone else gets status.
 - Activity log: who did what, from the web or Discord.
 

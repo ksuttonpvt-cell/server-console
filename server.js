@@ -4,6 +4,7 @@ const http = require('http'), https = require('https'), fs = require('fs'), fsp 
 const path = require('path'), os = require('os'), crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const D = require('./lib/discord'), crash = require('./lib/crash'), health = require('./lib/health');
+const { Bot } = require('./lib/bot'), { Activity } = require('./lib/activity');
 
 const WIN = process.platform === 'win32';
 const ROOT = __dirname;
@@ -23,9 +24,14 @@ const EVENT_DEFAULTS = { start: true, stop: true, crash: true, join: true, leave
 cfg.discord = { webhook: '', statusWebhook: '', address: '', liveStatus: true, ...(cfg.discord || {}) };
 cfg.discord.events = { ...EVENT_DEFAULTS, ...(cfg.discord.events || {}) };
 cfg.health = { minFreeGB: 20, ...(cfg.health || {}) };
+cfg.bot = { token: '', adminRoleId: '', ...(cfg.bot || {}) };
 let saveT = null;
 function save() { clearTimeout(saveT); saveT = setTimeout(() => fs.writeFile(CFG_FILE, JSON.stringify(cfg, null, 2), () => {}), 200); }
 const PORT = Number(process.env.PORT) || cfg.port || 8765;
+const activity = new Activity(path.join(DATA, 'activity.log'));
+// who did something on the web page, for the activity log
+const webWho = req => 'web page (' + String(req.socket.remoteAddress || '').replace(/^::ffff:/, '').replace(/^(127\.0\.0\.1|::1)$/, 'this PC') + ')';
+function logAct(who, action, server, detail) { activity.add({ who, action, server: server ? server.name : undefined, detail }); }
 
 // ---------- helpers ----------
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -461,6 +467,79 @@ for (const s of cfg.servers) procs.set(s.id, new Mc(s));
 setTimeout(() => { for (const p of procs.values()) if (p.s.autoStart && !p.child) { p.info('Starting automatically because the dashboard just opened.'); p.start().catch(e => p.info(e.message)); } }, 3000);
 const srv = id => { const p = procs.get(id); if (!p) throw Object.assign(new Error('Server not found'), { code: 404 }); return p; };
 
+// ---------- Discord bot ----------
+const CONTROL = new Set(['start', 'stop', 'restart', 'backup', 'say']);
+function canControl(member) {
+  if (!member) return false;
+  try { if (BigInt(member.permissions || 0) & 8n) return true; } catch {}   // Discord server administrators
+  return !!(cfg.bot.adminRoleId && (member.roles || []).includes(cfg.bot.adminRoleId));
+}
+function pickServers(opts, needOne) {
+  if (opts.server) { const p = procs.get(opts.server); if (!p) throw new Error('That server is not in the console any more.'); return [p]; }
+  const all = [...procs.values()]; if (!all.length) throw new Error('No servers are set up in the console yet.');
+  if (needOne && all.length > 1) throw new Error('Pick a server with the `server` option.');
+  return all;
+}
+const botHandler = {
+  commands() {
+    const choices = cfg.servers.slice(0, 25).map(s => ({ name: s.name.slice(0, 100), value: s.id }));
+    const srv = required => ({ type: 3, name: 'server', description: 'Which server', required: required && cfg.servers.length > 1, ...(choices.length ? { choices } : {}) });
+    return [
+      { name: 'status', description: 'Is the server online, who is playing, how is it running', options: [srv(false)] },
+      { name: 'players', description: "Who's online right now", options: [srv(false)] },
+      { name: 'start', description: 'Start a server (admins only)', options: [srv(true)] },
+      { name: 'stop', description: 'Stop a server safely (admins only)', options: [srv(true)] },
+      { name: 'restart', description: 'Restart a server (admins only)', options: [srv(true)] },
+      { name: 'backup', description: 'Back up the world now (admins only)', options: [srv(true)] },
+      { name: 'say', description: 'Send a message to everyone in the game (admins only)', options: [{ type: 3, name: 'message', description: 'What to say', required: true, max_length: 200 }, srv(true)] },
+    ].map(c => ({ ...c, type: 1 }));
+  },
+  plan(name, opts, member) {
+    if (CONTROL.has(name) && !canControl(member)) return { deny: `Only server admins can use \`/${name}\`.${cfg.bot.adminRoleId ? ' Ask someone with the admin role.' : ''}` };
+    return { ephemeral: false };
+  },
+  async run(name, opts, who) {
+    const via = `Discord (${who.name})`;
+    if (name === 'status') return { embeds: pickServers(opts).slice(0, 10).map(p => D.statusEmbed(p.discordInfo())) };
+    if (name === 'players') return { content: pickServers(opts).map(p => p.state !== 'running' ? `**${p.s.name}:** offline` : `**${p.s.name}:** ${p.players.size} online${p.players.size ? ' - ' + [...p.players].join(', ') : ''}`).join('\n') };
+    const [p] = pickServers(opts, true), n = p.s.name;
+    if (name === 'start') {
+      if (p.child) return { content: `**${n}** is already ${STATE_WORD[p.state] || p.state}.` };
+      logAct(via, 'start', p.s); p.start().catch(e => p.info(e.message));
+      return { content: `▶️ Starting **${n}**. The status message turns green when it's ready (usually a few minutes).` };
+    }
+    if (name === 'stop') {
+      if (!p.child) return { content: `**${n}** is already stopped.` };
+      logAct(via, 'stop', p.s); p.stop(`Server stopping (asked by ${who.name} on Discord)`).catch(e => p.info(e.message));
+      return { content: `⏹️ Stopping **${n}**. The world is saved first.` };
+    }
+    if (name === 'restart') {
+      if (!p.child) { logAct(via, 'start', p.s); p.start().catch(e => p.info(e.message)); return { content: `**${n}** wasn't running, so I'm starting it.` }; }
+      logAct(via, 'restart', p.s); p.restart(`Server restarting (asked by ${who.name} on Discord)`).catch(e => p.info(e.message));
+      return { content: `🔄 Restarting **${n}**. Back in a few minutes.` };
+    }
+    if (name === 'backup') {
+      logAct(via, 'backup', p.s); const file = await p.backup('manual');
+      return { content: `💾 Backup of **${n}** saved: \`${file}\`` };
+    }
+    if (name === 'say') {
+      if (p.state !== 'running') return { content: `**${n}** isn't running.` };
+      const msg = String(opts.message || '').replace(/[\r\n]+/g, ' ').replace(/§/g, '').slice(0, 200).trim(); if (!msg) return { content: 'Type a message.' };
+      logAct(via, 'say', p.s, msg); p.command(`say [${who.name.replace(/[^\w .-]/g, '').slice(0, 32)}] ${msg}`);
+      return { content: `💬 Sent to **${n}**: ${msg}` };
+    }
+    return { content: 'Unknown command.' };
+  },
+};
+const STATE_WORD = { running: 'running', starting: 'starting', stopping: 'stopping' };
+let bot = null;
+function startBot() {
+  if (bot) bot.stop(); bot = null;
+  if (cfg.bot.token) { bot = new Bot({ token: cfg.bot.token, handler: botHandler, log: m => console.log('  ' + m) }); bot.start(); }
+}
+const refreshBot = () => bot && bot.refreshCommands();
+setTimeout(startBot, 1000);
+
 // ---------- auth ----------
 function hashPw(pw, salt = crypto.randomBytes(16).toString('hex')) { return { salt, hash: crypto.scryptSync(String(pw), salt, 32).toString('hex') }; }
 function checkPw(pw) { if (!cfg.auth) return false; const h = hashPw(pw, cfg.auth.salt).hash; return crypto.timingSafeEqual(Buffer.from(h, 'hex'), Buffer.from(cfg.auth.hash, 'hex')); }
@@ -486,7 +565,7 @@ function addServer(name, dir) {
   if (cfg.servers.some(s => path.resolve(s.dir) === dir)) throw new Error('That server is already in the dashboard.');
   const id = crypto.randomBytes(5).toString('hex');
   const s = { id, name: name || path.basename(dir), dir, javaPath: '', customCmd: '', ramGB: readRam(dir) || 8, autoRestart: true, dailyRestart: '', backup: { everyHours: 6, keep: 10 } };
-  cfg.servers.push(s); procs.set(id, new Mc(s)); save(); return s;
+  cfg.servers.push(s); procs.set(id, new Mc(s)); save(); refreshBot(); activity.add({ who: 'web page', action: 'add server', server: s.name }); return s;
 }
 
 const routes = [];
@@ -538,7 +617,7 @@ R('GET', '/api/servers/(\\w+)', async (req, res, url, [id]) => json(res, 200, { 
 R('PUT', '/api/servers/(\\w+)', async (req, res, url, [id]) => {
   const p = srv(id), b = await body(req), s = p.s;
   for (const k of ['name', 'javaPath', 'customCmd', 'dailyRestart', 'address', 'packName']) if (k in b) s[k] = String(b[k] || '').trim();
-  procs.get(id).pushStatus(true);
+  procs.get(id).pushStatus(true); if ('name' in b) refreshBot(); logAct(webWho(req), 'change settings', s);
   if ('autoRestart' in b) s.autoRestart = !!b.autoRestart;
   if ('autoStart' in b) {
     s.autoStart = !!b.autoStart;
@@ -553,15 +632,15 @@ R('PUT', '/api/servers/(\\w+)', async (req, res, url, [id]) => {
 });
 R('DELETE', '/api/servers/(\\w+)', async (req, res, url, [id]) => {
   const p = srv(id); if (p.child) throw new Error('Stop the server first.');
-  clearInterval(p.statsT); clearInterval(p.pollT); procs.delete(id); cfg.servers = cfg.servers.filter(s => s.id !== id); save(); json(res, 200, { ok: true });
+  clearInterval(p.statsT); clearInterval(p.pollT); procs.delete(id); cfg.servers = cfg.servers.filter(s => s.id !== id); save(); refreshBot(); logAct(webWho(req), 'remove server', p.s); json(res, 200, { ok: true });
 });
 R('GET', '/api/servers/(\\w+)/java', async (req, res, url, [id]) => {
   const p = srv(id), java = javaFor(p.s); const r = await run(java, ['-version']);
   const txt = (r.errOut + r.out).trim(); const m = txt.match(/version "(\d+)(?:\.(\d+))?/);
   json(res, 200, { ok: !r.err || !!m, text: txt.split('\n').find(l => /version/i.test(l)) || txt.split('\n')[0] || (r.err && r.err.message), major: m ? (+m[1] === 1 ? +m[2] : +m[1]) : null, needed: javaNeeded(p.s.dir), path: java });
 });
-for (const a of ['start', 'stop', 'restart', 'kill']) R('POST', `/api/servers/(\\w+)/${a}`, async (req, res, url, [id]) => { const p = srv(id); p[a]().catch(e => p.info(e.message)); json(res, 200, { ok: true }); });
-R('POST', '/api/servers/(\\w+)/command', async (req, res, url, [id]) => { const { cmd } = await body(req); const ok = srv(id).command(cmd); json(res, ok ? 200 : 400, ok ? { ok } : { error: 'Server is not running.' }); });
+for (const a of ['start', 'stop', 'restart', 'kill']) R('POST', `/api/servers/(\\w+)/${a}`, async (req, res, url, [id]) => { const p = srv(id); logAct(webWho(req), a, p.s); p[a]().catch(e => p.info(e.message)); json(res, 200, { ok: true }); });
+R('POST', '/api/servers/(\\w+)/command', async (req, res, url, [id]) => { const { cmd } = await body(req); const ok = srv(id).command(cmd); if (ok) logAct(webWho(req), 'command', srv(id).s, String(cmd).slice(0, 200)); json(res, ok ? 200 : 400, ok ? { ok } : { error: 'Server is not running.' }); });
 R('GET', '/api/servers/(\\w+)/events', async (req, res, url, [id]) => {
   const p = srv(id);
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
@@ -570,8 +649,8 @@ R('GET', '/api/servers/(\\w+)/events', async (req, res, url, [id]) => {
   req.on('close', () => { clearInterval(ka); p.clients.delete(res); });
 });
 R('GET', '/api/servers/(\\w+)/backups', async (req, res, url, [id]) => json(res, 200, { backups: srv(id).backups() }));
-R('POST', '/api/servers/(\\w+)/backups', async (req, res, url, [id]) => json(res, 200, { file: await srv(id).backup('manual') }));
-R('POST', '/api/servers/(\\w+)/restore', async (req, res, url, [id]) => { const { file } = await body(req); await srv(id).restore(file); json(res, 200, { ok: true }); });
+R('POST', '/api/servers/(\\w+)/backups', async (req, res, url, [id]) => { logAct(webWho(req), 'backup', srv(id).s); json(res, 200, { file: await srv(id).backup('manual') }); });
+R('POST', '/api/servers/(\\w+)/restore', async (req, res, url, [id]) => { const { file } = await body(req); logAct(webWho(req), 'restore', srv(id).s, path.basename(String(file))); await srv(id).restore(file); json(res, 200, { ok: true }); });
 R('DELETE', '/api/servers/(\\w+)/backups', async (req, res, url, [id]) => { const f = path.join(srv(id).bdir(), path.basename(url.searchParams.get('file') || '')); fs.unlinkSync(f); json(res, 200, { ok: true }); });
 R('GET', '/api/servers/(\\w+)/backup-file', async (req, res, url, [id]) => {
   const f = path.join(srv(id).bdir(), path.basename(url.searchParams.get('file') || '')); if (!exists(f)) return json(res, 404, { error: 'Not found' });
@@ -594,7 +673,8 @@ R('PUT', '/api/servers/(\\w+)/files', async (req, res, url, [id]) => {
 });
 R('GET', '/api/settings', async (req, res) => {
   const nets = []; for (const [n, list] of Object.entries(os.networkInterfaces())) for (const a of list || []) if (a.family === 'IPv4' && !a.internal) nets.push({ name: n, ip: a.address, tailscale: /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(a.address) });
-  json(res, 200, { discord: cfg.discord, health: cfg.health, eventKeys: EVENT_KEYS, port: PORT, nets, host: os.hostname() });
+  json(res, 200, { discord: cfg.discord, health: cfg.health, eventKeys: EVENT_KEYS, port: PORT, nets, host: os.hostname(),
+    bot: { hasToken: !!cfg.bot.token, adminRoleId: cfg.bot.adminRoleId, ...(bot ? bot.info() : { state: 'off' }) } });
 });
 R('PUT', '/api/settings', async (req, res) => {
   const b = await body(req);
@@ -607,9 +687,19 @@ R('PUT', '/api/settings', async (req, res) => {
     for (const p of procs.values()) { p.statusSentAt = 0; p.pushStatus(true); }
   }
   if (b.health) cfg.health = { minFreeGB: Math.max(1, +b.health.minFreeGB || 20) };
+  if (b.bot) {
+    const token = typeof b.bot.token === 'string' ? b.bot.token.trim() : '';
+    if (token && !/^[\w-]{20,}\.[\w-]{4,}\.[\w-]{20,}$/.test(token)) throw new Error("That doesn't look like a bot token. Copy it from the Developer Portal: Bot → Reset Token.");
+    const role = String(b.bot.adminRoleId ?? cfg.bot.adminRoleId ?? '').trim(); if (role && !/^\d{15,25}$/.test(role)) throw new Error('The admin role ID should be a long number. In Discord: Server Settings → Roles → right-click the role → Copy Role ID.');
+    const restart = !!token || !!b.bot.remove;
+    cfg.bot = { token: b.bot.remove ? '' : token || cfg.bot.token, adminRoleId: role };
+    if (restart) startBot();
+    activity.add({ who: webWho(req), action: b.bot.remove ? 'remove Discord bot' : 'change Discord bot settings' });
+  }
   if (b.newPassword) { if (!checkPw(b.oldPassword || '')) return json(res, 400, { error: 'Current password is wrong.' }); if (b.newPassword.length < 6) return json(res, 400, { error: 'Use at least 6 characters.' }); cfg.auth = hashPw(b.newPassword); cfg.sessions = {}; newSession(res); }
   save(); json(res, 200, { ok: true });
 });
+R('GET', '/api/activity', async (req, res) => json(res, 200, { items: activity.recent(300) }));
 R('POST', '/api/discord-test', async (req, res) => { const { webhook } = await body(req); await D.post(webhook || cfg.discord.webhook || cfg.discord.statusWebhook, { username: 'Server Console', embeds: [D.alertEmbed('info', 'Test message', 'Your Server Console can post to this channel.')] }); json(res, 200, { ok: true }); });
 
 // ---------- problems (crash explanations) and mods ----------
@@ -624,12 +714,12 @@ R('POST', '/api/servers/(\\w+)/disable-mod', async (req, res, url, [id]) => {
   const f = path.basename(String((await body(req)).file || '')); if (!/\.jar$/i.test(f)) throw new Error('Not a mod file.');
   const from = path.join(p.dir, 'mods', f); if (!exists(from)) throw new Error(`${f} is not in the mods folder.`);
   fs.mkdirSync(path.join(p.dir, MODS_OFF), { recursive: true }); fs.renameSync(from, path.join(p.dir, MODS_OFF, f));
-  p.info(`Disabled ${f} (moved to ${MODS_OFF}).`); json(res, 200, { ok: true });
+  p.info(`Disabled ${f} (moved to ${MODS_OFF}).`); logAct(webWho(req), 'disable mod', p.s, f); json(res, 200, { ok: true });
 });
 R('POST', '/api/servers/(\\w+)/enable-mod', async (req, res, url, [id]) => {
   const p = srv(id); if (p.child) throw new Error('Stop the server first.');
   const f = path.basename(String((await body(req)).file || '')); const from = path.join(p.dir, MODS_OFF, f); if (!/\.jar$/i.test(f) || !exists(from)) throw new Error('Not found.');
-  fs.renameSync(from, path.join(p.dir, 'mods', f)); p.info(`Enabled ${f} again.`); json(res, 200, { ok: true });
+  fs.renameSync(from, path.join(p.dir, 'mods', f)); p.info(`Enabled ${f} again.`); logAct(webWho(req), 'enable mod', p.s, f); json(res, 200, { ok: true });
 });
 
 // ---------- health ----------

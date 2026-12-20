@@ -68,6 +68,36 @@ Integrations → Webhooks → New Webhook → Copy Webhook URL):
 
 Keep webhook URLs private: anyone with one can post in that channel.
 
+### Discord bot (commands)
+
+Add a bot under **Dashboard settings → Discord bot** to use slash commands in your Discord:
+
+| Command | Who can use it | What it does |
+|---|---|---|
+| `/status` | everyone | The live status card for each server |
+| `/players` | everyone | Who's online |
+| `/start`, `/stop`, `/restart` | admins | Start, stop (world saved first) or restart a server |
+| `/backup` | admins | Back up the world now |
+| `/say` | admins | Send a message to everyone in the game |
+
+"Admins" are people with the admin role you pick in the console, plus anyone who is an
+administrator of your Discord server. Others get a private "only server admins" reply.
+
+Setup (about 5 minutes; the steps are also on the settings page):
+1. Go to https://discord.com/developers/applications → **New Application**, e.g. "Server Console".
+2. **Bot** → **Reset Token** → copy it, paste it into the console, Save. No privileged intents are needed.
+3. When it shows **Online**, click **Add the bot to your Discord server**.
+4. Optional admin role: Discord **User Settings → Advanced → Developer Mode** on, then
+   **Server Settings → Roles** → right-click the role → **Copy Role ID** → paste into the console.
+
+The bot needs **Node.js 22 or newer** (the current LTS is fine). The token stays in
+`data\config.json` on your PC; never share it.
+
+### Activity log
+
+**Dashboard settings → Activity** shows who started, stopped, backed up or changed what,
+from the web page or from Discord.
+
 ## Using it from your phone
 
 - **At home:** open the Wi-Fi address shown in Dashboard settings, e.g. `http://192.168.1.20:8765`.
@@ -94,6 +124,10 @@ Keep webhook URLs private: anyone with one can post in that channel.
 ## For developers
 
 No packages: `node server.js` runs it. `lib/discord.js` (webhooks and messages),
-`lib/crash.js` (crash explanations), `lib/health.js` (disk, Java, playit).
-Tests: `node test/integration.js path/to/a-crash-report.txt` runs the console against a
-pretend Minecraft server (`test/fakemc.js`) and a pretend Discord.
+`lib/bot.js` (Discord bot over Node's built-in WebSocket), `lib/crash.js` (crash
+explanations), `lib/health.js` (disk, Java, playit), `lib/activity.js` (activity log).
+
+Tests run the console against a pretend Minecraft server (`test/fakemc.js`) and a pretend
+Discord (`test/mockdiscord.js`), no real Discord or Minecraft needed:
+- `node test/integration.js` — status message, alerts, crash explanations, health
+- `node test/bot.js` — slash commands, admin permissions, activity log

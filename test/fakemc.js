@@ -15,6 +15,7 @@ process.stdin.on('data', d => {
     else if (cmd.startsWith('join ')) { const n = cmd.slice(5); players.add(n); say(`${n} joined the game`); }
     else if (cmd.startsWith('leave ')) { const n = cmd.slice(6); players.delete(n); say(`${n} left the game`); }
     else if (cmd.startsWith('lag ')) tps = +cmd.slice(4);
+    else if (cmd.startsWith('save-all')) say('Saved the game');
     else if (cmd === 'stop') { say('Stopping the server'); process.exit(0); }
     else if (cmd === 'crash') {
       fs.mkdirSync('crash-reports', { recursive: true });
