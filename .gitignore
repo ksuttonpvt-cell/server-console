@@ -1,0 +1,5 @@
+# your settings, password, backups and uploaded server packs stay on your PC
+data/
+servers/
+node_modules/
+*.log

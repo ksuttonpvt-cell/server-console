@@ -1,0 +1,500 @@
+{
+'use strict';
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const app = $('#app');
+const S = { servers: [], sys: null, cur: null, tab: 'overview', log: [], hist: [], status: null, es: null, filter: 'all', hist2: [], cmdHist: [], cmdPos: -1, files: '.', wiz: null };
+try { const saved = JSON.parse(localStorage.getItem('mcd-ui') || '{}'); S.cur = saved.cur || null; S.tab = saved.tab || 'overview'; } catch {}
+const remember = () => { try { localStorage.setItem('mcd-ui', JSON.stringify({ cur: S.cur, tab: S.tab })); } catch {} };
+
+async function api(method, url, data) {
+  const r = await fetch(url, { method, headers: data ? { 'content-type': 'application/json' } : {}, body: data ? JSON.stringify(data) : undefined });
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 401 && !url.includes('/login')) { boot(); throw new Error('Please log in.'); }
+  if (!r.ok) throw new Error(j.error || 'Request failed');
+  return j;
+}
+let toastT;
+function toast(msg, bad) { const t = $('#toast'); t.textContent = msg; t.className = 'on' + (bad ? ' bad' : ''); clearTimeout(toastT); toastT = setTimeout(() => t.className = '', 3200); }
+const tryIt = fn => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message, true); } };
+
+const fmtB = b => b == null ? '–' : b >= 1073741824 ? (b / 1073741824).toFixed(1) + ' GB' : (b / 1048576).toFixed(0) + ' MB';
+const fmtDur = ms => { if (!ms || ms < 0) return '–'; const m = Math.floor(ms / 60000), h = Math.floor(m / 60), d = Math.floor(h / 24); return d ? `${d}d ${h % 24}h` : h ? `${h}h ${m % 60}m` : `${m}m`; };
+const fmtTime = t => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+const fmtDate = t => new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+const cur = () => S.servers.find(s => s.id === S.cur);
+const STATE_TXT = { running: 'Online', starting: 'Starting', stopping: 'Stopping', stopped: 'Offline', crashed: 'Crashed' };
+const PROBLEM_ICON = { loader: '🧩', dependency: '🔗', 'mod-load': '📦', collateral: '↪️', duplicate: '👯', ticking: '💥', memory: '🧠', java: '☕', port: '🔌', watchdog: '⏱️', unknown: '❓' };
+
+// ---------------- boot & auth ----------------
+async function boot() {
+  if (S.es) { S.es.close(); S.es = null; }
+  const st = await api('GET', '/api/state');
+  if (!st.authed) return renderAuth(st.needsPassword);
+  await loadServers();
+  if (!S.servers.length) return renderWizard();
+  if (!cur()) S.cur = S.servers[0].id;
+  openServer(S.cur);
+}
+async function loadServers() { const j = await api('GET', '/api/servers'); S.servers = j.servers; S.sys = j.sys; }
+
+function renderAuth(first) {
+  app.innerHTML = `<div class="center"><form class="authbox stack" id="auth">
+    <h1>${first ? 'Set up your Server Console' : 'Server Console'}</h1>
+    <p class="mute">${first ? 'Choose a password. You will use it to open the dashboard from your phone or another computer.' : 'Enter your dashboard password.'}</p>
+    <label>Password<input type="password" id="pw" autocomplete="${first ? 'new-password' : 'current-password'}" required minlength="6"></label>
+    ${first ? '<label>Type it again<input type="password" id="pw2" autocomplete="new-password" required></label>' : ''}
+    <button class="go" style="width:100%">${first ? 'Create password' : 'Log in'}</button>
+  </form></div>`;
+  $('#pw').focus();
+  $('#auth').onsubmit = tryIt(async e => {
+    e.preventDefault();
+    if (first && $('#pw').value !== $('#pw2').value) throw new Error('The passwords do not match.');
+    await api('POST', first ? '/api/setup' : '/api/login', { password: $('#pw').value }); boot();
+  });
+}
+
+// ---------------- shell ----------------
+const TABS = [['overview', 'Overview'], ['console', 'Console'], ['players', 'Players'], ['backups', 'Backups'], ['health', 'Health & problems'], ['files', 'Files'], ['settings', 'Server settings']];
+function topBar() {
+  return `<div class="top"><div class="logo"><i></i>Server Console</div>
+    ${S.servers.length ? `<label class="sr" style="display:contents"><select id="pick" aria-label="Choose server">${S.servers.map(s => `<option value="${esc(s.id)}" ${s.id === S.cur ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>` : ''}
+    <button class="sm" id="addSrv">+ Add server</button><button class="sm" id="gset">Dashboard settings</button><button class="sm" id="logout">Log out</button></div>`;
+}
+function bindTop() {
+  $('#pick') && ($('#pick').onchange = e => openServer(e.target.value));
+  $('#addSrv').onclick = () => renderWizard();
+  $('#gset').onclick = () => renderGlobal();
+  $('#logout').onclick = tryIt(async () => { await api('POST', '/api/logout'); boot(); });
+}
+function openServer(id) {
+  S.cur = id; remember(); S.log = []; S.hist = []; S.status = null;
+  if (S.es) S.es.close();
+  renderShell();
+  const es = new EventSource(`/api/servers/${id}/events`); S.es = es;
+  es.onmessage = ev => {
+    const m = JSON.parse(ev.data);
+    if (m.type === 'init') { S.log = m.log; S.hist = m.hist; S.status = m.status; S.sys = m.sys; refresh(true); }
+    else if (m.type === 'log') { S.log.push(m); if (S.log.length > 2000) S.log.shift(); appendLog(m); }
+    else if (m.type === 'status') { S.status = m.status; refresh(); }
+    else if (m.type === 'sample') { S.hist.push(m.pt); if (S.hist.length > 720) S.hist.shift(); S.status = m.status; S.sys = m.sys; refresh(); }
+  };
+  es.onerror = () => { if (es.readyState === 2) setTimeout(() => S.es === es && openServer(id), 3000); };
+}
+function renderShell() {
+  const s = cur();
+  app.innerHTML = `${topBar()}<div class="hero"><div class="in">
+    <div class="head"><div><h1 id="sname">${esc(s.name)}</h1><div class="sub" id="ssub">${esc(s.loader || 'Unknown loader')} · ${esc(s.dir)}</div></div>
+    <div class="row"><span class="pill" id="pill"><b></b><span>…</span></span><span id="ctl" class="row"></span></div></div>
+    <div class="tabs" role="tablist">${TABS.map(([k, n]) => `<button role="tab" data-tab="${k}" aria-selected="${S.tab === k}">${n}</button>`).join('')}</div>
+  </div></div><main id="main"></main>`;
+  bindTop();
+  $$('[data-tab]').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; remember(); $$('[data-tab]').forEach(x => x.setAttribute('aria-selected', x === b)); renderTab(); });
+  renderTab();
+}
+function controls() {
+  const st = S.status?.state || 'stopped', busy = S.status?.busy;
+  const on = st === 'running' || st === 'starting';
+  $('#pill').className = 'pill ' + st;
+  $('#pill span').textContent = (STATE_TXT[st] || st) + (busy ? ` · ${busy}…` : '') + (st === 'running' && S.status.readyAt ? ` · up ${fmtDur(Date.now() - S.status.readyAt)}` : '');
+  const html = !on && st !== 'stopping'
+    ? `<button class="go" data-act="start">Start server</button>`
+    : `<button class="yel" data-act="restart" ${st !== 'running' ? 'disabled' : ''}>Restart</button><button class="stop" data-act="stop" ${st === 'stopping' ? 'disabled' : ''}>Stop</button>${st === 'stopping' || st === 'starting' ? '<button class="ghost sm" style="color:#fff;border-color:#fff6" data-act="kill">Force close</button>' : ''}`;
+  if ($('#ctl').dataset.h !== html) { $('#ctl').innerHTML = html; $('#ctl').dataset.h = html; $$('#ctl [data-act]').forEach(b => b.onclick = () => act(b.dataset.act)); }
+}
+const act = tryIt(async a => {
+  if (a === 'kill' && !await confirmDlg('Force close the server?', 'This closes it immediately without saving. Only use it if the server is stuck.', 'Force close', 'stop')) return;
+  if (a === 'stop' && (S.status?.players || []).length && !await confirmDlg('Stop the server?', `${S.status.players.length} player(s) are online. They will be disconnected.`, 'Stop server', 'stop')) return;
+  await api('POST', `/api/servers/${S.cur}/${a}`); toast({ start: 'Starting…', stop: 'Stopping…', restart: 'Restarting…', kill: 'Force closing…' }[a]);
+});
+let lastFull = 0;
+function refresh(full) {
+  if (!$('#pill')) return; controls();
+  if (S.tab === 'overview') { updateTiles(); if (full) { const o = $('#mini'); if (o) fillLog(o); } }
+  if (S.tab === 'players' && (full || Date.now() - lastFull > 1500)) { lastFull = Date.now(); renderOnline(); }
+  if (S.tab === 'console' && full) fillLog($('#logbig'));
+}
+function renderTab() {
+  const m = $('#main'); if (!m) return;
+  ({ overview: tabOverview, console: tabConsole, players: tabPlayers, backups: tabBackups, health: tabHealth, files: tabFiles, settings: tabSettings })[S.tab || 'overview'](m);
+  controls();
+}
+
+// ---------------- overview ----------------
+function tabOverview(m) {
+  m.innerHTML = `<div id="crashban"></div><div class="tiles" id="tiles">${['players', 'tps', 'ram', 'cpu'].map(k => `<div class="tile" data-k="${k}"><div class="k"></div><div class="v"></div><div class="d"></div><svg aria-hidden="true"></svg><div class="tip"></div></div>`).join('')}</div>
+  <p class="mute" style="font-size:13px;margin:6px 2px 18px">Charts show the last hour. Hover or tap a chart to read a value.</p>
+  <div class="two"><div><div class="head2"><h2>Live console</h2><button class="sm ghost" data-goto="console">Full console</button></div>${termHtml('mini', 'small')}</div>
+  <div class="stack"><div class="card"><h3>Quick actions</h3><div class="row">${QUICK.map((q, i) => `<button class="sm" data-q="${i}">${q[0]}</button>`).join('')}</div>
+    <form class="row" id="sayf" style="margin-top:12px"><input id="say" placeholder="Message to all players" style="flex:1 1 180px"><button class="sm go">Send</button></form></div>
+    <div class="card"><h3>This computer</h3><div id="sys"></div></div></div></div>`;
+  bindTerm('mini'); fillLog($('#mini')); crashBanner();
+  $$('[data-goto]').forEach(b => b.onclick = () => $(`[data-tab=${b.dataset.goto}]`).click());
+  $$('[data-q]').forEach(b => b.onclick = () => send(QUICK[b.dataset.q][1]));
+  $('#sayf').onsubmit = e => { e.preventDefault(); const v = $('#say').value.trim(); if (v) { send('say ' + v); $('#say').value = ''; } };
+  $$('.tile svg').forEach(svg => { svg.onpointermove = e => tipAt(svg, e); svg.onpointerleave = () => svg.nextElementSibling.style.display = 'none'; });
+  updateTiles();
+}
+const QUICK = [['Save world', 'save-all'], ['Make it day', 'time set day'], ['Clear weather', 'weather clear'], ['Who is online', 'list'], ['Clear dropped items', 'kill @e[type=item]']];
+const SERIES = { players: 'players', tps: 'tps', ram: 'ram', cpu: 'cpu' };
+function crashBanner() {
+  const b = $('#crashban'); if (!b) return; const c = S.status?.crash;
+  const html = c ? `<div class="card banner bad"><div class="grow"><b>The server crashed ${esc(fmtDate(c.at))}</b><div>${esc(c.summary || 'No known cause found. See Health & problems.')}</div></div><button class="sm" data-goto="health">See why and fix</button></div>` : '';
+  if (b.dataset.h !== html) { b.innerHTML = html; b.dataset.h = html; $$('#crashban [data-goto]').forEach(x => x.onclick = () => $(`[data-tab=${x.dataset.goto}]`).click()); }
+}
+function updateTiles() { crashBanner();
+  const st = S.status || {}, on = st.state === 'running', H = S.hist;
+  const set = (k, label, v, d, cls = '') => { const t = $(`.tile[data-k=${k}]`); if (!t) return; t.querySelector('.k').textContent = label; t.querySelector('.v').innerHTML = v; t.querySelector('.v').className = 'v ' + cls; t.querySelector('.d').textContent = d; draw(t.querySelector('svg'), k); };
+  const p = st.players || [];
+  set('players', 'Players online', on ? `${p.length}${st.maxPlayers ? `<small> / ${st.maxPlayers}</small>` : ''}` : '–', on ? (p.slice(0, 4).join(', ') + (p.length > 4 ? ` +${p.length - 4}` : '') || 'Nobody yet') : 'Server is offline');
+  const tps = st.tps;
+  set('tps', 'Server speed (TPS)', tps != null ? `${tps.toFixed(1)}<small> / 20</small>` : '–', tps == null ? (on ? 'Measuring…' : 'Server is offline') : tps >= 18 ? `Smooth${st.mspt ? ` · ${st.mspt.toFixed(0)} ms per tick` : ''}` : tps >= 14 ? 'Some lag' : 'Heavy lag', tps == null ? '' : tps >= 18 ? 'ok' : tps >= 14 ? 'warnc' : 'badc');
+  const max = st.ramMax ? st.ramMax * 1073741824 : null;
+  set('ram', 'Server memory', st.ram ? (st.ram < 1073741824 ? `${Math.round(st.ram / 1048576)}<small> MB${max ? ` / ${st.ramMax} GB` : ''}</small>` : `${(st.ram / 1073741824).toFixed(1)}<small> GB${max ? ` / ${st.ramMax} GB` : ''}</small>`) : '–', st.ram ? (max ? `${Math.round(st.ram / max * 100)}% of what it is allowed` : '') : (on || st.state === 'starting' ? 'Measuring…' : 'Server is offline'), max && st.ram / max > .92 ? 'warnc' : '');
+  set('cpu', 'Server CPU', st.cpu != null ? `${st.cpu < 10 ? st.cpu.toFixed(1) : st.cpu.toFixed(0)}<small>%</small>` : '–', st.cpu != null ? `of all ${S.sys?.cores || ''} cores` : (on ? 'Measuring…' : 'Server is offline'));
+  const sys = $('#sys'); if (sys && S.sys) {
+    const mem = S.sys.used / S.sys.total;
+    sys.innerHTML = `<div class="row" style="justify-content:space-between"><span>Memory in use</span><b>${fmtB(S.sys.used)} of ${fmtB(S.sys.total)}</b></div><div class="meter"><i style="width:${(mem * 100).toFixed(0)}%"></i></div>
+      <div class="row" style="justify-content:space-between;margin-top:12px"><span>CPU in use</span><b>${S.sys.cpu != null ? S.sys.cpu.toFixed(0) + '%' : '–'}</b></div><div class="meter"><i style="width:${(S.sys.cpu || 0).toFixed(0)}%"></i></div>
+      ${mem > .9 ? '<p class="warnc" style="margin-top:10px">This computer is almost out of memory. Close other programs or lower the server memory.</p>' : ''}`;
+  }
+}
+function series(k) {
+  const now = Date.now(); return S.hist.filter(p => now - p.t < 3600000).map(p => ({ t: p.t, v: k === 'ram' ? (p.ram != null ? p.ram / 1073741824 : null) : p[k] }));
+}
+function draw(svg, k) {
+  const pts = series(k), W = svg.clientWidth || 240, H = 64; svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  const vals = pts.filter(p => p.v != null);
+  if (vals.length < 2) { svg.innerHTML = `<line x1="0" x2="${W}" y1="${H - 1}" y2="${H - 1}" stroke="var(--line)" stroke-width="1"/>`; svg._pts = null; return; }
+  const t0 = Date.now() - 3600000, x = t => (t - t0) / 3600000 * W;
+  const maxV = k === 'tps' ? 20 : k === 'cpu' ? 100 : k === 'ram' ? Math.max(S.status?.ramMax || 0, ...vals.map(p => p.v)) || 1 : Math.max(4, ...vals.map(p => p.v));
+  const y = v => H - 3 - (v / maxV) * (H - 8);
+  let d = '', pen = false; for (const p of pts) { if (p.v == null) { pen = false; continue; } d += (pen ? 'L' : 'M') + x(p.t).toFixed(1) + ',' + y(p.v).toFixed(1); pen = true; }
+  const first = vals[0], last = vals[vals.length - 1];
+  const area = `M${x(first.t).toFixed(1)},${H} ` + d.replace(/^M/, 'L') + ` L${x(last.t).toFixed(1)},${H}Z`;
+  svg.innerHTML = `<line x1="0" x2="${W}" y1="${H - 1}" y2="${H - 1}" stroke="var(--line)" stroke-width="1"/>
+    ${k === 'tps' ? `<line x1="0" x2="${W}" y1="${y(18)}" y2="${y(18)}" stroke="var(--line)" stroke-dasharray="3 4"/>` : ''}
+    <path d="${area}" fill="var(--series)" opacity=".12"/><path d="${d}" fill="none" stroke="var(--series)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+    <circle cx="${x(last.t)}" cy="${y(last.v)}" r="4" fill="var(--series)" stroke="var(--card)" stroke-width="2"/><g class="hov"></g>`;
+  svg._pts = { vals, x, y, k };
+}
+function tipAt(svg, e) {
+  const d = svg._pts, tip = svg.nextElementSibling; if (!d) return;
+  const r = svg.getBoundingClientRect(), mx = e.clientX - r.left;
+  let best = d.vals[0]; for (const p of d.vals) if (Math.abs(d.x(p.t) - mx) < Math.abs(d.x(best.t) - mx)) best = p;
+  const fmt = { players: v => `${v} player${v === 1 ? '' : 's'}`, tps: v => `${v.toFixed(1)} TPS`, ram: v => `${v.toFixed(1)} GB`, cpu: v => `${v.toFixed(0)}% CPU` }[d.k];
+  svg.querySelector('.hov').innerHTML = `<line x1="${d.x(best.t)}" x2="${d.x(best.t)}" y1="0" y2="64" stroke="var(--mute)" stroke-width="1"/><circle cx="${d.x(best.t)}" cy="${d.y(best.v)}" r="5" fill="var(--series)" stroke="var(--card)" stroke-width="2"/>`;
+  tip.style.display = 'block'; tip.textContent = `${fmtTime(best.t)} · ${fmt(best.v)}`;
+  tip.style.left = Math.max(50, Math.min(r.width - 50, d.x(best.t)) + 16) + 'px'; tip.style.top = (svg.offsetTop + d.y(best.v)) + 'px';
+}
+
+// ---------------- console ----------------
+const termHtml = (id, size) => `<div class="term ${size}"><div class="out" id="${id}" role="log" aria-live="off"></div><form data-term="${id}"><input placeholder="Type a command, e.g. op YourName" autocomplete="off" spellcheck="false" aria-label="Command"><button class="go sm">Send</button></form></div>`;
+function lineClass(e) {
+  if (e.kind === 'cmd') return 'cmd'; if (e.kind === 'info') return 'info';
+  if (e.kind === 'err' || /\/(ERROR|FATAL)\]|Exception|\bERROR\b/.test(e.line)) return 'err';
+  if (/\/WARN\]/.test(e.line)) return 'warn';
+  if (/\]: <[^>]+>|joined the game|left the game/.test(e.line)) return 'chat';
+  return '';
+}
+const passes = e => { const c = lineClass(e); return S.filter === 'all' || (S.filter === 'chat' && (c === 'chat' || c === 'cmd')) || (S.filter === 'problems' && (c === 'err' || c === 'warn')) || (S.filter === 'dash' && c === 'info'); };
+const lineHtml = e => `<div class="${lineClass(e)}">${esc(e.line)}</div>`;
+function fillLog(o) { if (!o) return; const items = S.log.filter(passes).slice(o.id === 'mini' ? -120 : -1500); o.innerHTML = items.map(lineHtml).join('') || '<div class="info">No output yet. Start the server to see its console here.</div>'; o.scrollTop = o.scrollHeight; }
+function appendLog(e) {
+  for (const id of ['mini', 'logbig']) {
+    const o = document.getElementById(id); if (!o || !passes(e)) continue;
+    const stick = o.scrollHeight - o.scrollTop - o.clientHeight < 60;
+    if (o.firstChild && o.firstChild.textContent.startsWith('No output yet')) o.innerHTML = '';
+    o.insertAdjacentHTML('beforeend', lineHtml(e)); while (o.childElementCount > (id === 'mini' ? 150 : 1600)) o.firstChild.remove();
+    if (stick) o.scrollTop = o.scrollHeight;
+  }
+}
+const send = tryIt(async cmd => { await api('POST', `/api/servers/${S.cur}/command`, { cmd }); });
+function bindTerm(id) {
+  const f = $(`[data-term=${id}]`), inp = f.querySelector('input');
+  f.onsubmit = e => { e.preventDefault(); const v = inp.value.trim(); if (!v) return; S.cmdHist.push(v); S.cmdPos = S.cmdHist.length; inp.value = ''; send(v); };
+  inp.onkeydown = e => { if (e.key === 'ArrowUp' && S.cmdPos > 0) { inp.value = S.cmdHist[--S.cmdPos]; e.preventDefault(); } else if (e.key === 'ArrowDown') { S.cmdPos = Math.min(S.cmdHist.length, S.cmdPos + 1); inp.value = S.cmdHist[S.cmdPos] || ''; } };
+}
+function tabConsole(m) {
+  const F = [['all', 'Everything'], ['chat', 'Chat & commands'], ['problems', 'Warnings & errors'], ['dash', 'Dashboard messages']];
+  m.innerHTML = `<div class="head2"><div class="filters">${F.map(([k, n]) => `<button class="sm ${S.filter === k ? 'go' : 'ghost'}" data-f="${k}">${n}</button>`).join('')}</div><button class="sm ghost" id="copyLog">Copy log</button></div>${termHtml('logbig', 'big')}
+  <p class="mute" style="font-size:13px;margin-top:8px">Up and down arrows bring back earlier commands. You don't need the leading slash.</p>`;
+  bindTerm('logbig'); fillLog($('#logbig'));
+  $$('[data-f]').forEach(b => b.onclick = () => { S.filter = b.dataset.f; tabConsole(m); });
+  $('#copyLog').onclick = tryIt(async () => { await navigator.clipboard.writeText(S.log.filter(passes).map(e => e.line).join('\n')); toast('Log copied'); });
+}
+
+// ---------------- players ----------------
+const hue = n => { let h = 0; for (const c of n) h = (h * 31 + c.charCodeAt(0)) % 360; return `hsl(${h} 45% 38%)`; };
+function tabPlayers(m) {
+  m.innerHTML = `<div class="two"><div class="card"><div class="head2"><h2>Online now</h2><span class="mute" id="pcount"></span></div><div class="list" id="online"></div></div>
+  <div class="stack"><div class="card"><h3>Manage a player</h3><label>Minecraft username<input id="pname" autocomplete="off" placeholder="Username"></label>
+    <div class="row" style="margin-top:10px">${PACT.map((a, i) => `<button class="sm ${a[2] || ''}" data-pa="${i}">${a[0]}</button>`).join('')}</div>
+    <p class="mute" style="font-size:13px;margin-top:8px">Whitelist changes only matter if the whitelist is turned on in Server settings.</p></div>
+    <div class="card"><h3>Lists</h3><div class="row"><button class="sm" data-cmd="whitelist list">Show whitelist</button><button class="sm" data-cmd="banlist">Show bans</button><button class="sm" data-cmd="whitelist on">Whitelist on</button><button class="sm" data-cmd="whitelist off">Whitelist off</button></div><p class="mute" style="font-size:13px;margin-top:8px">Results show in the Console tab.</p></div></div></div>`;
+  $$('[data-pa]').forEach(b => b.onclick = () => { const n = $('#pname').value.trim(); if (!/^\w{2,16}$/.test(n)) return toast('Type a valid username first.', true); playerAct(PACT[b.dataset.pa], n); });
+  $$('[data-cmd]').forEach(b => b.onclick = () => send(b.dataset.cmd));
+  renderOnline();
+}
+const PACT = [['Make admin (op)', 'op %'], ['Remove admin', 'deop %'], ['Add to whitelist', 'whitelist add %'], ['Remove from whitelist', 'whitelist remove %'], ['Kick', 'kick %', 'yel', true], ['Ban', 'ban %', 'stop', true], ['Unban', 'pardon %']];
+const playerAct = tryIt(async (a, n) => {
+  if (a[3] && !await confirmDlg(`${a[0]} ${n}?`, a[0] === 'Ban' ? `${n} won't be able to join until you unban them.` : `${n} will be disconnected.`, a[0], a[2])) return;
+  await send(a[1].replace('%', n)); toast(`${a[0]}: ${n}`);
+});
+function renderOnline() {
+  const o = $('#online'); if (!o) return; const st = S.status || {}, p = st.players || [];
+  $('#pcount').textContent = st.state === 'running' ? `${p.length}${st.maxPlayers ? ' of ' + st.maxPlayers : ''}` : 'Server offline';
+  o.innerHTML = p.length ? p.map(n => `<div><span class="face" style="background:${hue(n)}">${esc(n[0].toUpperCase())}</span><b class="grow">${esc(n)}</b>
+    <button class="sm" data-pl="${esc(n)}" data-i="0">Op</button><button class="sm" data-pl="${esc(n)}" data-i="4">Kick</button><button class="sm" data-pl="${esc(n)}" data-i="5">Ban</button></div>`).join('')
+    : `<p class="empty">${st.state === 'running' ? 'Nobody is online right now.' : 'Start the server to see who is playing.'}</p>`;
+  $$('[data-pl]').forEach(b => b.onclick = () => playerAct(PACT[b.dataset.i], b.dataset.pl));
+}
+
+// ---------------- backups ----------------
+async function tabBackups(m) {
+  const s = cur(); m.innerHTML = `<div class="two"><div class="card"><div class="head2"><h2>Backups</h2><button class="go" id="mkb">Back up now</button></div><div class="list" id="blist"><p class="empty">Loading…</p></div></div>
+  <form class="card stack" id="bset"><h3>Automatic backups</h3>
+    <label>Back up every<select id="bev">${[[0, 'Never (manual only)'], [1, '1 hour'], [2, '2 hours'], [3, '3 hours'], [6, '6 hours'], [12, '12 hours'], [24, '24 hours']].map(([v, n]) => `<option value="${v}" ${(s.backup?.everyHours ?? 6) == v ? 'selected' : ''}>${n}</option>`).join('')}</select><span class="hint">Only while the server is running. The world keeps running during a backup.</span></label>
+    <label>Keep the newest<input id="bkeep" type="number" min="1" max="200" value="${s.backup?.keep ?? 10}"><span class="hint">Older backups are deleted automatically.</span></label>
+    <button class="go">Save</button><p class="mute" style="font-size:13px">Backups are saved in the dashboard's <code>data\\backups</code> folder. For extra safety, copy some to another drive or cloud storage now and then.</p></form></div>`;
+  $('#mkb').onclick = tryIt(async () => { $('#mkb').disabled = true; toast('Backing up… this can take a minute for big worlds.'); try { const j = await api('POST', `/api/servers/${S.cur}/backups`); toast('Backup saved: ' + j.file); } finally { if ($('#mkb')) $('#mkb').disabled = false; } loadBackups(); });
+  $('#bset').onsubmit = tryIt(async e => { e.preventDefault(); await saveServer({ backup: { everyHours: +$('#bev').value, keep: +$('#bkeep').value } }); toast('Backup schedule saved'); });
+  loadBackups();
+}
+const loadBackups = tryIt(async () => {
+  const j = await api('GET', `/api/servers/${S.cur}/backups`), o = $('#blist'); if (!o) return;
+  o.innerHTML = j.backups.length ? j.backups.map(b => `<div><div class="grow"><b>${fmtDate(b.time)}</b><div class="mute" style="font-size:13px">${esc(fmtB(b.size))} · ${/_scheduled/.test(b.file) ? 'automatic' : /_daily/.test(b.file) ? 'daily restart' : 'manual'}</div></div>
+    <a class="btn sm" href="/api/servers/${esc(S.cur)}/backup-file?file=${encodeURIComponent(b.file)}">Download</a><button class="sm yel" data-res="${esc(b.file)}">Restore</button><button class="sm ghost" data-del="${esc(b.file)}" aria-label="Delete backup">Delete</button></div>`).join('')
+    : '<p class="empty">No backups yet. Click "Back up now" to make the first one.</p>';
+  $$('[data-res]').forEach(b => b.onclick = tryIt(async () => {
+    if (S.status?.state !== 'stopped' && S.status?.state !== 'crashed') return toast('Stop the server first, then restore.', true);
+    if (!await confirmDlg('Restore this backup?', `The world goes back to how it was on ${fmtDate(j.backups.find(x => x.file === b.dataset.res).time)}. Your current world is kept in a separate folder, just in case.`, 'Restore', 'yel')) return;
+    await api('POST', `/api/servers/${S.cur}/restore`, { file: b.dataset.res }); toast('World restored. Start the server when ready.');
+  }));
+  $$('[data-del]').forEach(b => b.onclick = tryIt(async () => { if (!await confirmDlg('Delete this backup?', 'This cannot be undone.', 'Delete', 'stop')) return; await api('DELETE', `/api/servers/${S.cur}/backups?file=${encodeURIComponent(b.dataset.del)}`); loadBackups(); }));
+});
+
+// ---------------- health & problems ----------------
+async function tabHealth(m) {
+  m.innerHTML = '<p class="empty">Checking…</p>';
+  const [pr, h] = await Promise.all([api('GET', `/api/servers/${S.cur}/problems`), api('GET', '/api/health')]);
+  const me = h.servers.find(x => x.id === S.cur) || {}, an = pr.lastCrash && pr.lastCrash.items.length ? pr.lastCrash : pr.latest;
+  const running = ['running', 'starting', 'stopping'].includes(S.status?.state);
+  const prob = an && an.items.length ? an.items.map((it, i) => `<div class="problem ${it.kind === 'collateral' ? 'minor' : ''}"><div class="grow"><b>${PROBLEM_ICON[it.kind] || '❓'} ${esc(it.title)}</b>
+      ${it.detail ? `<div class="mute" style="font-size:14px">${esc(it.detail)}</div>` : ''}<div style="margin-top:4px"><b>Fix:</b> ${esc(it.fix)}</div></div>
+      ${it.action ? `<button class="sm yel" data-act2="${i}" ${running ? 'disabled title="Stop the server first"' : ''}>${esc(it.action.label)}</button>` : ''}</div>`).join('')
+    : '<p class="empty">No problems found in the newest crash report or log. 🎉</p>';
+  const gb = b => b == null ? '–' : (b / 1073741824).toFixed(1) + ' GB';
+  const disk = d => d ? `<div class="row" style="justify-content:space-between"><span>${esc(d.root)}</span><b class="${d.free / 1073741824 < h.minFreeGB ? 'badc' : ''}">${gb(d.free)} free of ${gb(d.total)}</b></div><div class="meter"><i style="width:${(100 - d.free / d.total * 100).toFixed(0)}%"></i></div>` : '<p class="mute">Unknown</p>';
+  const javaOk = me.javaNeeded ? h.javas.some(j => j.major === me.javaNeeded) || h.platform !== 'win32' : true;
+  m.innerHTML = `<div class="two"><div class="card"><div class="head2"><h2>Problems</h2><span class="mute" style="font-size:13px">${an ? 'From ' + esc(an.source) + (an.time ? ' · ' + esc(fmtDate(an.time)) : '') : ''}</span></div>
+      <div class="list">${prob}</div>
+      ${running && an && an.items.some(i => i.action) ? '<p class="mute" style="font-size:13px">Stop the server to use the fix buttons.</p>' : ''}
+      ${pr.disabled.length ? `<h3 style="margin-top:18px">Disabled mods</h3><p class="mute" style="font-size:13px">Moved to the <code>mods-disabled</code> folder. Enable one to move it back.</p><div class="list">${pr.disabled.map(f => `<div><span class="grow mono" style="font-size:14px">${esc(f)}</span><button class="sm" data-en="${esc(f)}" ${running ? 'disabled' : ''}>Enable</button></div>`).join('')}</div>` : ''}</div>
+    <div class="stack"><div class="card"><h3>Disk space</h3>${disk(me.disk)}<p class="mute" style="font-size:13px;margin-top:8px">Backups for this server: ${gb(me.backups)}. Discord warns you below ${h.minFreeGB} GB free.</p></div>
+      <div class="card"><h3>Java</h3><p>${me.javaNeeded ? `This pack needs <b>Java ${me.javaNeeded}</b>.` : "Couldn't tell which Java this pack needs (it isn't a NeoForge or Forge server, or isn't installed yet)."} ${!me.javaNeeded ? '' : javaOk ? '<span class="ok">Installed ✓</span>' : `<span class="badc">Not found.</span> <a href="https://adoptium.net/temurin/releases/?version=${me.javaNeeded}" target="_blank" rel="noopener">Get Java ${me.javaNeeded}</a>`}</p>
+        <p class="mute" style="font-size:13px;overflow-wrap:anywhere">Uses: ${esc(me.java)}</p>${h.javas.length ? `<p class="mute" style="font-size:13px">Installed: ${h.javas.map(j => 'Java ' + j.major).join(', ')}</p>` : ''}</div>
+      <div class="card"><h3>playit (player connections)</h3>${h.playit == null ? '<p class="mute">Can only check on Windows.</p>' : h.playit ? '<p class="ok"><b>Running ✓</b></p>' : '<p class="badc"><b>Not running.</b> Players can\'t connect. Start the playit program.</p>'}</div></div></div>`;
+  $$('[data-act2]').forEach(b => b.onclick = tryIt(async () => {
+    const it = an.items[+b.dataset.act2]; if (!await confirmDlg(`${it.action.label}?`, `Moves ${it.action.file} out of the mods folder into mods-disabled. You can enable it again here.`, it.action.label, 'yel')) return;
+    await api('POST', `/api/servers/${S.cur}/disable-mod`, { file: it.action.file }); toast(`Disabled ${it.action.file}. Start the server to try again.`); tabHealth(m);
+  }));
+  $$('[data-en]').forEach(b => b.onclick = tryIt(async () => { await api('POST', `/api/servers/${S.cur}/enable-mod`, { file: b.dataset.en }); toast('Enabled ' + b.dataset.en); tabHealth(m); }));
+}
+
+// ---------------- files ----------------
+async function tabFiles(m, rel = S.files) {
+  S.files = rel;
+  let j; try { j = await api('GET', `/api/servers/${S.cur}/files?path=${encodeURIComponent(rel)}`); } catch (e) { toast(e.message, true); if (rel !== '.') return tabFiles(m, parentOf(rel)); return; }
+  const parts = j.path ? j.path.split('/') : [];
+  const crumbs = `<div class="crumbs"><button class="sm ghost" data-p=".">Server folder</button>${parts.map((p, i) => `<span class="mute">/</span><button class="sm ghost" data-p="${esc(parts.slice(0, i + 1).join('/'))}">${esc(p)}</button>`).join('')}</div>`;
+  if (j.items) {
+    m.innerHTML = `<div class="card">${crumbs}<p class="mute" style="font-size:13px">Click a file to edit it. Useful places: <code>config</code> for mod settings, <code>mods</code> for mod files, <code>server.properties</code>, <code>logs/latest.log</code>, <code>crash-reports</code>.</p>
+      <div class="list">${j.items.map(it => `<div><span class="grow">${it.dir ? '📁 ' : ''}<button class="sm ghost" style="border:0" data-open="${esc((j.path ? j.path + '/' : '') + it.name)}" data-dir="${it.dir}">${esc(it.name)}</button></span><span class="mute" style="font-size:13px">${it.dir ? '' : esc(fmtB(it.size))}</span><span class="mute" style="font-size:13px">${it.mtime ? esc(fmtDate(it.mtime)) : ''}</span></div>`).join('') || '<p class="empty">Empty folder</p>'}</div></div>`;
+  } else {
+    m.innerHTML = `<div class="card">${crumbs}<textarea id="fedit" rows="24" spellcheck="false">${esc(j.content)}</textarea>
+      <div class="row" style="margin-top:10px"><button class="go" id="fsave">Save file</button><button class="ghost" data-p="${esc(parentOf(j.path))}">Back</button><span class="mute" style="font-size:13px">The old version is kept as <code>${esc(parts[parts.length - 1])}.bak</code>. Most changes need a server restart.</span></div></div>`;
+    $('#fsave').onclick = tryIt(async () => { await api('PUT', `/api/servers/${S.cur}/files`, { path: j.path, content: $('#fedit').value }); toast('Saved'); });
+  }
+  $$('[data-p]').forEach(b => b.onclick = () => tabFiles(m, b.dataset.p));
+  $$('[data-open]').forEach(b => b.onclick = () => tabFiles(m, b.dataset.open));
+}
+const parentOf = p => { const a = (p || '').split('/'); a.pop(); return a.join('/') || '.'; };
+
+// ---------------- server settings ----------------
+const PROPS = [
+  ['motd', 'Server name shown in the server list', 'text'], ['max-players', 'Max players', 'number'], ['difficulty', 'Difficulty', ['peaceful', 'easy', 'normal', 'hard']],
+  ['gamemode', 'Game mode', ['survival', 'creative', 'adventure', 'spectator']], ['view-distance', 'View distance (chunks)', 'number'], ['simulation-distance', 'Simulation distance (chunks)', 'number'],
+  ['pvp', 'Players can hurt each other (PvP)', 'bool'], ['white-list', 'Only whitelisted players can join', 'bool'], ['online-mode', 'Check player accounts (online mode)', 'bool'],
+  ['allow-flight', 'Allow flight (recommended for modpacks)', 'bool'], ['spawn-protection', 'Spawn protection radius', 'number'], ['server-port', 'Port', 'number']];
+function propField([k, label, type], v) {
+  const id = 'p_' + k;
+  if (type === 'bool') return `<label class="chk"><input type="checkbox" id="${id}" data-prop="${k}" ${v === 'true' ? 'checked' : ''}>${label}</label>`;
+  if (Array.isArray(type)) return `<label>${label}<select id="${id}" data-prop="${k}">${type.map(o => `<option ${o === v ? 'selected' : ''}>${o}</option>`).join('')}</select></label>`;
+  return `<label>${label}<input id="${id}" data-prop="${k}" type="${type}" value="${esc(v ?? '')}"></label>`;
+}
+const readPropFields = root => { const o = {}; root.querySelectorAll('[data-prop]').forEach(i => o[i.dataset.prop] = i.type === 'checkbox' ? String(i.checked) : i.value); return o; };
+async function saveServer(b) { const j = await api('PUT', `/api/servers/${S.cur}`, b); const i = S.servers.findIndex(s => s.id === S.cur); S.servers[i] = j.server; return j.server; }
+async function tabSettings(m) {
+  const j = await api('GET', `/api/servers/${S.cur}`), s = j.server; S.servers[S.servers.findIndex(x => x.id === s.id)] = s;
+  const total = S.sys ? Math.floor(S.sys.total / 1073741824) : 32;
+  m.innerHTML = `<form id="sf" class="stack">
+  <div class="card stack"><h2>Game settings</h2><div class="grid">${PROPS.filter(p => p[2] !== 'bool').map(p => propField(p, s.props[p[0]])).join('')}</div>
+    <div class="grid">${PROPS.filter(p => p[2] === 'bool').map(p => propField(p, s.props[p[0]])).join('')}</div>
+    <details><summary style="cursor:pointer;font-weight:600;min-height:32px">All server.properties values (${Object.keys(s.props).length})</summary><div class="scroll" style="margin-top:8px"><table><tbody>${Object.entries(s.props).filter(([k]) => !PROPS.some(p => p[0] === k)).map(([k, v]) => `<tr><td><code>${esc(k)}</code></td><td><input data-prop="${esc(k)}" value="${esc(v)}" style="min-height:36px;padding:5px 8px"></td></tr>`).join('')}</tbody></table></div></details>
+  </div>
+  <div class="card stack"><h2>Running the server</h2><div class="grid">
+    <label>Dashboard name<input id="s_name" value="${esc(s.name)}"><span class="hint">Also used in Discord messages.</span></label>
+    <label>Join address shown in Discord<input id="s_addr" value="${esc(s.address || '')}" placeholder="Uses the one in Dashboard settings"><span class="hint">e.g. bloom.playit.plus</span></label>
+    <label>Short pack name<input id="s_pack" value="${esc(s.packName || '')}" placeholder="ATM10"><span class="hint">Shown with the version from the MOTD, e.g. "ATM10 8.8".</span></label>
+    <label>Memory for the server: <b id="ramv">${s.ram || 8} GB</b><input type="range" id="s_ram" min="2" max="${Math.max(4, total - 2)}" value="${s.ram || 8}" style="padding:0;border:0"><span class="hint">All the Mods 10 runs well with 8–12 GB. This PC has ${total} GB; leave at least 3 GB for Windows.</span></label>
+    <label>Daily restart time<input type="time" id="s_daily" value="${esc(s.dailyRestart || '')}"><span class="hint">Optional. Players get warnings 10, 5 and 1 minute before, and the world is backed up while the server is off. Clear it to turn off.</span></label></div>
+    <label class="chk"><input type="checkbox" id="s_auto" ${s.autoRestart ? 'checked' : ''}>Restart automatically if the server crashes (up to 3 times in 10 minutes)</label>
+    <label class="chk"><input type="checkbox" id="s_autostart" ${s.autoStart ? 'checked' : ''}>Start this server when the dashboard opens, for example after Windows restarts (one server per port)</label>
+    <details><summary style="cursor:pointer;font-weight:600;min-height:32px">Advanced</summary><div class="grid" style="margin-top:10px">
+      <label>Java path<input id="s_java" value="${esc(s.javaPath || '')}" placeholder="Automatic"><span class="hint">Leave blank to pick the right Java automatically: Java 21 for All the Mods 10, Java 25 for Minecraft 26 packs like FTB Evolution 2. Click Check Java to see which one it uses.</span></label>
+      <label>Custom start command<input id="s_cmd" value="${esc(s.customCmd || '')}" placeholder="Leave blank to start automatically"><span class="hint">Only if auto-start doesn't work, e.g. <code>startserver.bat</code>. Stop is less reliable this way.</span></label>
+    </div><div class="row" style="margin-top:10px"><button type="button" class="sm" id="jcheck">Check Java</button><span id="jres" class="mute" style="font-size:14px"></span></div></details>
+  </div>
+  <div class="row"><button class="go">Save settings</button><span class="mute" style="font-size:14px">Game settings take effect the next time the server starts.</span></div>
+  <div class="card"><h3>Remove from dashboard</h3><p class="mute">Removes this server from the list. Its files and world stay where they are.</p><button type="button" class="ghost" id="rm">Remove ${esc(s.name)}</button></div></form>`;
+  $('#s_ram').oninput = e => $('#ramv').textContent = e.target.value + ' GB';
+  $('#jcheck').onclick = tryIt(async () => { await saveServer({ javaPath: $('#s_java').value }); const r = await api('GET', `/api/servers/${S.cur}/java`), need = r.needed || 21; $('#jres').textContent = r.major ? `Uses Java ${r.major} (${r.path})${r.major !== need ? ` — this pack needs Java ${need}. Install it from adoptium.net or set the path.` : ' ✓'}` : `Java not found. Install Java ${need} (Adoptium Temurin) or set the path.`; });
+  $('#rm').onclick = tryIt(async () => { if (!await confirmDlg(`Remove ${s.name}?`, 'The files and world are not deleted.', 'Remove', 'stop')) return; await api('DELETE', `/api/servers/${S.cur}`); S.cur = null; boot(); });
+  $('#sf').onsubmit = tryIt(async e => {
+    e.preventDefault();
+    const sv = await saveServer({ address: $('#s_addr').value, packName: $('#s_pack').value, name: $('#s_name').value, ramGB: +$('#s_ram').value, dailyRestart: $('#s_daily').value, autoRestart: $('#s_auto').checked, autoStart: $('#s_autostart').checked, javaPath: $('#s_java').value, customCmd: $('#s_cmd').value, props: readPropFields($('#sf')) });
+    $('#sname').textContent = sv.name; const o = $(`#pick option[value="${sv.id}"]`); if (o) o.textContent = sv.name; toast('Settings saved');
+  });
+}
+
+// ---------------- global settings ----------------
+const EVENTS = [['start', 'Server came online'], ['stop', 'Server stopped'], ['crash', 'Server crashed (with the reason)'], ['join', 'Player joined'], ['leave', 'Player left'], ['backup', 'Backup finished'], ['daily', 'Daily restart started'], ['lag', 'Server is lagging'], ['disk', 'Disk space is low']];
+async function renderGlobal() {
+  if (S.es) { S.es.close(); S.es = null; }
+  const j = await api('GET', '/api/settings'), ts = j.nets.find(n => n.tailscale), lan = j.nets.filter(n => !n.tailscale);
+  app.innerHTML = `${topBar()}<main class="stack"><div class="row"><button class="ghost sm" id="back">← Back to server</button></div><h1>Dashboard settings</h1>
+  <div class="card stack"><h2>Open it from your phone</h2>
+    <div class="list">${lan.map(n => `<div><span class="grow"><b>At home (same Wi-Fi)</b><div class="mute" style="font-size:13px">${esc(n.name)}</div></span><code>http://${esc(n.ip)}:${j.port}</code></div>`).join('')}
+    <div><span class="grow"><b>From anywhere (Tailscale)</b><div class="mute" style="font-size:13px">${ts ? 'Tailscale is running on this PC.' : 'Not set up yet.'}</div></span>${ts ? `<code>http://${esc(ts.ip)}:${j.port}</code>` : ''}</div></div>
+    ${ts ? '<p>Install Tailscale on your phone, sign in with the same account, then open the address above. Add it to your home screen for an app-like icon.</p>'
+      : `<p><b>To reach it away from home:</b> install Tailscale (free) from <a href="https://tailscale.com/download" target="_blank" rel="noopener">tailscale.com/download</a> on this PC and on your phone, sign in to both with the same account, then come back here; the address will appear.</p>`}
+    <p class="mute" style="font-size:14px">Tailscale keeps the dashboard private: only your own devices can reach it. Don't port-forward the dashboard on your router.</p></div>
+  <form class="card stack" id="dset"><h2>Discord</h2>
+    <p class="mute">Make a webhook in each channel: Discord → Edit Channel → Integrations → Webhooks → New Webhook → Copy Webhook URL. Keep these URLs private.</p>
+    <label>Live status channel webhook<input id="swh" value="${esc(j.discord.statusWebhook || '')}" placeholder="https://discord.com/api/webhooks/… (#server-status)" autocomplete="off"><span class="hint">One message per server that updates itself every minute: online/offline, players, TPS, version.</span></label>
+    <label class="chk"><input type="checkbox" id="live" ${j.discord.liveStatus ? 'checked' : ''}>Keep a live status message</label>
+    <label>Alerts channel webhook<input id="wh" value="${esc(j.discord.webhook)}" placeholder="https://discord.com/api/webhooks/… (#server-alerts)" autocomplete="off"><span class="hint">Separate messages for the events ticked below. Can be the same channel.</span></label>
+    <label>Join address<input id="addr" value="${esc(j.discord.address || '')}" placeholder="bloom.playit.plus"><span class="hint">Shown in Discord so players know where to connect.</span></label>
+    <label>Warn me when free disk space drops below (GB)<input id="minfree" type="number" min="1" value="${esc(j.health?.minFreeGB ?? 20)}"></label>
+    <div class="grid">${EVENTS.map(([k, n]) => `<label class="chk"><input type="checkbox" data-ev="${k}" ${j.discord.events?.[k] ? 'checked' : ''}>${n}</label>`).join('')}</div>
+    <div class="row"><button class="go">Save</button><button type="button" id="wtest">Send test message</button></div></form>
+  <form class="card stack" id="pwf"><h2>Change password</h2><div class="grid"><label>Current password<input type="password" id="op" autocomplete="current-password" required></label><label>New password<input type="password" id="np" autocomplete="new-password" minlength="6" required></label></div><div><button class="go">Change password</button></div><p class="mute" style="font-size:13px">This logs out every other device.</p></form></main>`;
+  bindTop();
+  $('#back').onclick = () => S.servers.length ? openServer(S.cur || S.servers[0].id) : renderWizard();
+  $('#dset').onsubmit = tryIt(async e => { e.preventDefault(); const events = {}; $$('[data-ev]').forEach(c => events[c.dataset.ev] = c.checked);
+    await api('PUT', '/api/settings', { discord: { webhook: $('#wh').value, statusWebhook: $('#swh').value, address: $('#addr').value, liveStatus: $('#live').checked, events }, health: { minFreeGB: +$('#minfree').value } }); toast('Discord settings saved'); });
+  $('#wtest').onclick = tryIt(async () => { const w = $('#wh').value || $('#swh').value; if (!w) throw new Error('Paste a webhook URL first.'); await api('POST', '/api/discord-test', { webhook: w }); toast('Test message sent. Check your Discord channel.'); });
+  $('#pwf').onsubmit = tryIt(async e => { e.preventDefault(); await api('PUT', '/api/settings', { oldPassword: $('#op').value, newPassword: $('#np').value }); toast('Password changed'); e.target.reset(); });
+}
+
+// ---------------- import wizard ----------------
+function renderWizard(step = 1) {
+  if (S.es) { S.es.close(); S.es = null; }
+  S.wiz = S.wiz && step > 1 ? S.wiz : { src: 'folder' };
+  const W = S.wiz;
+  const stepsBar = `<div class="steps">${['Find the server', 'Set it up', 'Done'].map((n, i) => `<span class="${i + 1 === step ? 'on' : ''}">${i + 1}. ${n}</span>`).join('')}</div>`;
+  let body = '';
+  if (step === 1) body = `<h1>Add a server</h1>${stepsBar}
+    <div class="choices">${[['folder', 'Server already on this PC', 'Point to the folder of a server you already run, like your All the Mods 10 server. Nothing is moved or changed.'], ['upload', 'Upload a server pack zip', 'Downloaded "Server Files" zip from CurseForge or Modrinth. The dashboard unzips it into its servers folder.'], ['zip', 'Zip already on this PC', 'Same as upload, but pick the zip from this computer (faster for big files).']].map(([k, n, d]) => `<button type="button" class="choice" data-src="${k}" aria-pressed="${W.src === k}"><b>${n}</b><span>${d}</span></button>`).join('')}</div>
+    <div class="card stack" style="margin-top:16px" id="srcbox"></div>`;
+  else if (step === 2) body = `<h1>Set up ${esc(W.server.name)}</h1>${stepsBar}<div id="setup"><p class="empty">Checking the server folder…</p></div>`;
+  app.innerHTML = `${S.servers.length ? topBar() : '<div class="top"><div class="logo"><i></i>Server Console</div></div>'}<main class="stack">${S.servers.length && step === 1 ? '<div><button class="ghost sm" id="back">← Back</button></div>' : ''}${body}</main>`;
+  if (S.servers.length) bindTop();
+  $('#back') && ($('#back').onclick = () => openServer(S.cur || S.servers[0].id));
+  if (step === 1) { $$('[data-src]').forEach(b => b.onclick = () => { W.src = b.dataset.src; $$('[data-src]').forEach(x => x.setAttribute('aria-pressed', x === b)); srcBox(); }); srcBox(); }
+  if (step === 2) setupStep();
+}
+function srcBox() {
+  const W = S.wiz, box = $('#srcbox');
+  if (W.src === 'upload') {
+    box.innerHTML = `<label>Name<input id="wn" placeholder="All the Mods 10"></label><label>Server pack zip<input type="file" id="wf" accept=".zip"></label>
+      <div class="progress" hidden id="wp"><i></i></div><p class="mute" id="wpt"></p><div><button class="go" id="wgo">Upload and unzip</button></div>`;
+    $('#wgo').onclick = () => { const f = $('#wf').files[0]; if (!f) return toast('Choose a zip file first.', true); upload(f, $('#wn').value.trim() || f.name.replace(/\.zip$/i, '')); };
+  } else {
+    const isZip = W.src === 'zip';
+    box.innerHTML = `<label>Name<input id="wn" placeholder="All the Mods 10" value="${esc(W.name || '')}"></label>
+      <label>${isZip ? 'Zip file' : 'Server folder'}<span class="hint">${isZip ? 'Browse to the .zip you downloaded.' : 'The folder that has startserver.bat, the mods folder and server.properties in it.'}</span><div class="row" style="margin-top:4px"><input id="wpath" value="${esc(W.path || '')}" placeholder="${isZip ? 'C:\\Users\\you\\Downloads\\ServerFiles.zip' : 'C:\\Users\\you\\Desktop\\ATM10 Server'}" style="flex:1 1 260px"><button type="button" id="wbrowse">Browse…</button></div></label>
+      <div><button class="go" id="wgo">${isZip ? 'Unzip and continue' : 'Add this server'}</button></div>`;
+    $('#wbrowse').onclick = () => browse(isZip, p => { $('#wpath').value = p; if (!$('#wn').value) $('#wn').value = p.split(/[\\/]/).filter(Boolean).pop().replace(/\.zip$/i, ''); });
+    $('#wgo').onclick = tryIt(async () => {
+      const p = $('#wpath').value.trim(), name = $('#wn').value.trim(); if (!p) throw new Error(isZip ? 'Choose a zip file.' : 'Choose the server folder.');
+      $('#wgo').disabled = true; $('#wgo').textContent = isZip ? 'Unzipping…' : 'Adding…';
+      try { const j = await api('POST', isZip ? '/api/import-zip' : '/api/servers', isZip ? { name, zip: p } : { name, dir: p }); added(j.server); }
+      finally { if ($('#wgo')) { $('#wgo').disabled = false; $('#wgo').textContent = isZip ? 'Unzip and continue' : 'Add this server'; } }
+    });
+  }
+}
+function upload(file, name) {
+  const xhr = new XMLHttpRequest(); $('#wp').hidden = false; $('#wgo').disabled = true;
+  xhr.upload.onprogress = e => { if (e.lengthComputable) { $('#wp i').style.width = (e.loaded / e.total * 100) + '%'; $('#wpt').textContent = `${fmtB(e.loaded)} of ${fmtB(e.total)} uploaded`; } };
+  xhr.upload.onload = () => $('#wpt').textContent = 'Unzipping… this can take a minute.';
+  xhr.onload = () => { let j = {}; try { j = JSON.parse(xhr.responseText); } catch {} if (xhr.status === 200) added(j.server); else { toast(j.error || 'Upload failed', true); $('#wgo').disabled = false; } };
+  xhr.onerror = () => { toast('Upload failed', true); $('#wgo').disabled = false; };
+  xhr.open('POST', '/api/upload?name=' + encodeURIComponent(name)); xhr.send(file);
+}
+function added(server) { S.servers.push(server); S.cur = server.id; remember(); S.wiz.server = server; renderWizard(2); }
+async function setupStep() {
+  const W = S.wiz, s = (await api('GET', `/api/servers/${W.server.id}`)).server, java = await api('GET', `/api/servers/${s.id}/java`).catch(() => ({}));
+  const total = S.sys ? Math.floor(S.sys.total / 1073741824) : 16, rec = Math.max(4, Math.min(12, total - 4));
+  const need = java.needed || 21, javaOk = java.major === need || (!java.needed && java.major >= 21);
+  $('#setup').innerHTML = `<form class="stack" id="wset">
+    <div class="card stack"><h2>Checks</h2><div class="list">
+      <div><span class="grow"><b>Server folder</b><div class="mute" style="font-size:13px">${esc(s.dir)}</div></span><span class="ok">Found</span></div>
+      <div><span class="grow"><b>Loader</b><div class="mute" style="font-size:13px">${s.loader ? esc(s.loader) : 'Not installed yet. The dashboard installs it on first start.'}</div></span><span class="${s.loader ? 'ok' : 'warnc'}">${s.loader ? 'Ready' : 'On first start'}</span></div>
+      <div><span class="grow"><b>Java</b><div class="mute" style="font-size:13px">${java.major ? 'Java ' + java.major : 'Not found'}${javaOk ? '' : ` — this pack needs Java ${need}. Get it free from adoptium.net, then click Check again.`}</div></span><span class="${javaOk ? 'ok' : 'badc'}">${javaOk ? 'Ready' : 'Needed'}</span></div>
+    </div>${javaOk ? '' : '<div class="row"><button type="button" class="sm" id="recheck">Check again</button><a class="btn sm" href="https://adoptium.net/temurin/releases/?version=${need}" target="_blank" rel="noopener">Download Java ${need}</a></div>'}</div>
+    <div class="card stack"><h2>Basics</h2><div class="grid">
+      <label>Memory for the server: <b id="ramv">${s.ram || rec} GB</b><input type="range" id="w_ram" min="2" max="${Math.max(4, total - 2)}" value="${s.ram || rec}" style="padding:0;border:0"><span class="hint">This PC has ${total} GB. All the Mods 10: 8–12 GB.</span></label>
+      ${PROPS.slice(0, 4).map(p => propField(p, s.props[p[0]] ?? { motd: s.name, 'max-players': '10', difficulty: 'normal', gamemode: 'survival' }[p[0]])).join('')}</div>
+      <div class="grid">${propField(PROPS[7], s.props['white-list'] ?? 'false')}${propField(PROPS[9], s.props['allow-flight'] ?? 'true')}</div>
+      <label class="chk"><input type="checkbox" id="w_eula" ${s.eula ? 'checked' : ''} required>I agree to the <a href="https://aka.ms/MinecraftEULA" target="_blank" rel="noopener">Minecraft EULA</a> (required to run a server)</label></div>
+    <div class="row"><button class="go">Save and open dashboard</button>${s.eula ? '<span class="mute" style="font-size:14px">Your existing settings were loaded. Nothing changes until you save.</span>' : ''}</div></form>`;
+  $('#w_ram').oninput = e => $('#ramv').textContent = e.target.value + ' GB';
+  $('#recheck') && ($('#recheck').onclick = () => setupStep());
+  $('#wset').onsubmit = tryIt(async e => {
+    e.preventDefault(); S.cur = s.id;
+    await saveServer({ ramGB: +$('#w_ram').value, eula: $('#w_eula').checked, props: readPropFields($('#wset')) });
+    S.wiz = null; S.tab = 'overview'; await loadServers(); toast('All set. Click Start server when you\'re ready.'); openServer(s.id);
+  });
+}
+async function browse(wantZip, done) {
+  const dlg = $('#dlg'); let curPath = '';
+  const load = tryIt(async p => {
+    const j = await api('GET', '/api/browse' + (p ? '?path=' + encodeURIComponent(p) : '')); curPath = j.path;
+    dlg.innerHTML = `<div class="dh"><b style="overflow-wrap:anywhere">${esc(j.path || 'Choose a place')}</b><button class="sm ghost" data-x>Close</button></div>
+      <div class="db">${j.isServer && !wantZip ? '<p class="ok"><b>This looks like a Minecraft server folder.</b></p>' : ''}<div class="list">
+      ${j.parent != null && j.path ? `<div><button class="sm ghost" data-go="${esc(j.parent)}">⬆ Up one folder</button></div>` : ''}
+      ${j.dirs.map(d => `<div><button class="sm ghost" style="border:0;justify-content:flex-start" data-go="${esc(d.path)}">📁 ${esc(d.name)}</button></div>`).join('')}
+      ${wantZip ? j.files.map(f => `<div><button class="sm ghost" style="border:0" data-pick="${esc(f.path)}">🗜 ${esc(f.name)}</button></div>`).join('') : ''}</div></div>
+      <div class="df">${!wantZip && j.path ? '<button class="go" data-use>Use this folder</button>' : ''}<button data-x class="ghost">Cancel</button></div>`;
+    dlg.querySelectorAll('[data-go]').forEach(b => b.onclick = () => load(b.dataset.go));
+    dlg.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => { dlg.close(); done(b.dataset.pick); });
+    dlg.querySelectorAll('[data-x]').forEach(b => b.onclick = () => dlg.close());
+    const u = dlg.querySelector('[data-use]'); if (u) u.onclick = () => { dlg.close(); done(curPath); };
+  });
+  await load(''); if (!dlg.open) dlg.showModal();
+}
+function confirmDlg(title, text, okText, cls = 'go') {
+  return new Promise(res => {
+    const dlg = $('#dlg');
+    dlg.innerHTML = `<div class="dh"><b>${esc(title)}</b></div><div class="db"><p>${esc(text)}</p></div><div class="df"><button class="ghost" data-n>Cancel</button><button class="${cls}" data-y>${esc(okText)}</button></div>`;
+    const end = v => { dlg.close(); res(v); };
+    dlg.querySelector('[data-y]').onclick = () => end(true); dlg.querySelector('[data-n]').onclick = () => end(false);
+    dlg.oncancel = () => res(false); dlg.showModal(); dlg.querySelector('[data-y]').focus();
+  });
+}
+
+setInterval(() => { if ($('#pill')) controls(); }, 30000);
+boot().catch(e => { app.innerHTML = `<p class="loading">Could not reach the dashboard: ${esc(e.message)}</p>`; });
+}

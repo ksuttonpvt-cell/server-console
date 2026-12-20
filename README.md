@@ -1,1 +1,99 @@
-# server-console
+# Server Console
+
+Runs and watches your Minecraft servers on your own Windows PC. Open it in a
+browser on that PC or on your phone. It keeps your Discord up to date by itself.
+
+Built with All the Mods 10 and FTB Evolution 2 in mind; works with other
+NeoForge and Forge packs too. See [ROADMAP.md](ROADMAP.md) for what's coming.
+
+## First time
+
+1. Install **Node.js** (LTS) from https://nodejs.org. Nothing else needs installing.
+2. Install the **Java** your packs need, from https://adoptium.net:
+   Java 21 for All the Mods 10, Java 25 for FTB Evolution 2. Keep both.
+3. Put this folder somewhere permanent, e.g. `C:\Server Console`.
+4. Double-click **Start Server Console.bat**. Your browser opens at http://localhost:8765.
+   - If Windows Firewall asks, tick **Private networks** and click Allow (needed for your phone).
+5. Choose a password.
+6. Click **Server already on this PC** and pick your server folder (the one with
+   `startserver.bat`, `mods` and `server.properties`).
+7. Check the settings and click **Save and open dashboard**.
+
+**Only one program should start the server.** Close any old server window first,
+and from now on start and stop servers from the console.
+
+## Coming from the old dashboard + ServerCheck.ps1
+
+1. Click **Stop** for each running server, then press **Ctrl+C** in the old dashboard window.
+2. Copy everything from this folder **over** your old dashboard folder, then delete the old
+   `Start Dashboard.bat`. **Keep the `data` folder**: it has your password, servers and backups.
+3. **Retire ServerCheck.ps1:** close the "Server Watch" window. The console now does its job.
+   Don't run both, or Discord gets every message twice.
+4. In `shell:startup` (Win+R), replace old shortcuts (Start ATM10 Server, Start Dashboard)
+   with one for **Start Server Console.bat**.
+5. Open **Dashboard settings → Discord** and paste in the same two webhook URLs
+   `ServerCheck.ps1` used (the `#server-status` one and the `#server-alerts` one), and the
+   join address `bloom.playit.plus`. The console keeps editing the same status message
+   ServerCheck.ps1 posted, if it can.
+6. In each server's **Server settings**: daily restart time (e.g. 02:00), tick
+   **Start this server when the console opens**, short pack name (e.g. ATM10).
+
+## What it does
+
+- **Start / Stop / Restart** with a live console. Stopping saves the world properly.
+- **Live stats** for the last hour: players, TPS (server speed), memory and CPU.
+- **Players:** op, kick, ban and whitelist with one click.
+- **Backups:** back up now, every few hours, and during the daily restart while the
+  server is off. Download or restore a backup. Stored in `data\backups`.
+- **Health & problems:** when the server crashes, it explains why in plain language and
+  how to fix it, e.g. "polyeng needs polymorph, which isn't installed", with a
+  **Disable** button for leftover mods (moved to `mods-disabled`; you can enable them again).
+  Also shows free disk space, which Java the pack needs, and whether playit is running.
+- **Files:** browse and edit configs, `server.properties` and logs. The old version is kept as `.bak`.
+- **Server settings:** memory, game settings, all of `server.properties`, restart after a
+  crash, daily restart with warnings, start with the console.
+- **Right Java automatically** and **NeoForge installed automatically** after a pack update.
+- **Add server:** add another server folder, or import a server pack zip.
+
+## Discord
+
+Set up under **Dashboard settings → Discord**, using webhooks (Discord: Edit Channel →
+Integrations → Webhooks → New Webhook → Copy Webhook URL):
+
+- **Live status:** one message per server that updates itself every minute: online or
+  offline, players and names, TPS, modpack and Minecraft version, PC memory and CPU.
+  Turns yellow while starting, restarting or lagging, and red with the reason when it crashes.
+- **Alerts** (tick the ones you want): server up, stopped, crashed with the reason,
+  player joined/left, backup saved, daily restart, lag (TPS low for a minute), low disk space.
+
+Keep webhook URLs private: anyone with one can post in that channel.
+
+## Using it from your phone
+
+- **At home:** open the Wi-Fi address shown in Dashboard settings, e.g. `http://192.168.1.20:8765`.
+- **Anywhere:** install **Tailscale** (free) on the PC and your phone, signed in to the same
+  account. Then open the Tailscale address shown in Dashboard settings.
+- **Don't** port-forward the console on your router.
+- Tip: in your phone's browser, use "Add to Home Screen" for an app icon.
+
+## Stopping
+
+- Click **Stop** in the console first, then close the window.
+- Or press Ctrl+C in the window: it stops servers safely before exiting.
+- Closing the window with the X can close the server without saving.
+
+## Troubleshooting
+
+- **"Java not found" / wrong Java:** install the Java the Health page asks for, or set the
+  Java path under Server settings → Advanced.
+- **Server won't start automatically:** under Server settings → Advanced, set
+  *Custom start command* to `startserver.bat`.
+- **Forgot your password:** close the console, open `data\config.json` in Notepad, delete the
+  `"auth"` section, save, and start again.
+
+## For developers
+
+No packages: `node server.js` runs it. `lib/discord.js` (webhooks and messages),
+`lib/crash.js` (crash explanations), `lib/health.js` (disk, Java, playit).
+Tests: `node test/integration.js path/to/a-crash-report.txt` runs the console against a
+pretend Minecraft server (`test/fakemc.js`) and a pretend Discord.

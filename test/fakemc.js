@@ -1,0 +1,25 @@
+// A pretend Minecraft server for tests: prints log lines the console reacts to.
+'use strict';
+const fs = require('fs'), path = require('path');
+const say = l => process.stdout.write(`[12:00:00] [Server thread/INFO] [minecraft/DedicatedServer]: ${l}\n`);
+const players = new Set(); let tps = 20;
+say('Starting minecraft server version 1.21.1');
+setTimeout(() => say('Done (1.234s)! For help, type "help"'), 800);
+let buf = '';
+process.stdin.on('data', d => {
+  buf += d; let i;
+  while ((i = buf.indexOf('\n')) >= 0) {
+    const cmd = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+    if (cmd === 'list') say(`There are ${players.size} of a max of 20 players online: ${[...players].join(', ')}`);
+    else if (cmd === 'neoforge tps') say(`Overall: Mean tick time: ${(1000 / tps).toFixed(3)} ms. Mean TPS: ${tps.toFixed(3)}`);
+    else if (cmd.startsWith('join ')) { const n = cmd.slice(5); players.add(n); say(`${n} joined the game`); }
+    else if (cmd.startsWith('leave ')) { const n = cmd.slice(6); players.delete(n); say(`${n} left the game`); }
+    else if (cmd.startsWith('lag ')) tps = +cmd.slice(4);
+    else if (cmd === 'stop') { say('Stopping the server'); process.exit(0); }
+    else if (cmd === 'crash') {
+      fs.mkdirSync('crash-reports', { recursive: true });
+      fs.copyFileSync(process.env.FAKE_CRASH, path.join('crash-reports', 'crash-test-fml.txt'));
+      process.exit(1);
+    } else if (cmd.startsWith('say ')) say(`[Server] ${cmd.slice(4)}`);
+  }
+});

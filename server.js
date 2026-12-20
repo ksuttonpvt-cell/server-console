@@ -1,0 +1,663 @@
+// Server Console: runs and watches your Minecraft servers. Run: node server.js   (Node 18.15+; no npm install needed)
+'use strict';
+const http = require('http'), https = require('https'), fs = require('fs'), fsp = fs.promises;
+const path = require('path'), os = require('os'), crypto = require('crypto');
+const { spawn, execFile } = require('child_process');
+const D = require('./lib/discord'), crash = require('./lib/crash'), health = require('./lib/health');
+
+const WIN = process.platform === 'win32';
+const ROOT = __dirname;
+const DATA = path.join(ROOT, 'data');
+const PUB = path.join(ROOT, 'public');
+const CFG_FILE = path.join(DATA, 'config.json');
+fs.mkdirSync(path.join(DATA, 'backups'), { recursive: true });
+fs.mkdirSync(path.join(DATA, 'uploads'), { recursive: true });
+fs.mkdirSync(path.join(ROOT, 'servers'), { recursive: true });
+
+// ---------- config ----------
+let cfg = { port: 8765, servers: [], discord: { webhook: '', events: { start: true, stop: true, crash: true, join: false, leave: false, backup: false } }, sessions: {} };
+try { cfg = Object.assign(cfg, JSON.parse(fs.readFileSync(CFG_FILE, 'utf8'))); } catch {}
+// settings added over time: fill in defaults without touching what's already set
+const EVENT_KEYS = ['start', 'stop', 'crash', 'join', 'leave', 'backup', 'daily', 'lag', 'disk'];
+const EVENT_DEFAULTS = { start: true, stop: true, crash: true, join: true, leave: true, backup: true, daily: true, lag: true, disk: true };
+cfg.discord = { webhook: '', statusWebhook: '', address: '', liveStatus: true, ...(cfg.discord || {}) };
+cfg.discord.events = { ...EVENT_DEFAULTS, ...(cfg.discord.events || {}) };
+cfg.health = { minFreeGB: 20, ...(cfg.health || {}) };
+let saveT = null;
+function save() { clearTimeout(saveT); saveT = setTimeout(() => fs.writeFile(CFG_FILE, JSON.stringify(cfg, null, 2), () => {}), 200); }
+const PORT = Number(process.env.PORT) || cfg.port || 8765;
+
+// ---------- helpers ----------
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const exists = p => fs.existsSync(p);
+const stamp = () => { const d = new Date(), z = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}_${z(d.getHours())}-${z(d.getMinutes())}-${z(d.getSeconds())}`; };
+const run = (cmd, args, opts = {}) => new Promise(res => execFile(cmd, args, { windowsHide: true, maxBuffer: 1 << 24, ...opts }, (err, out, errOut) => res({ err, out: String(out || ''), errOut: String(errOut || '') })));
+function readProps(dir) {
+  const o = {}; try {
+    for (const l of fs.readFileSync(path.join(dir, 'server.properties'), 'utf8').split(/\r?\n/)) {
+      if (!l || l.startsWith('#')) continue; const i = l.indexOf('='); if (i > 0) o[l.slice(0, i).trim()] = l.slice(i + 1);
+    }
+  } catch {} return o;
+}
+function writeProps(dir, changes) {
+  const f = path.join(dir, 'server.properties'); let lines = [];
+  try { lines = fs.readFileSync(f, 'utf8').split(/\r?\n/); } catch {}
+  const left = { ...changes };
+  lines = lines.map(l => { const i = l.indexOf('='); if (l.startsWith('#') || i < 0) return l; const k = l.slice(0, i).trim(); if (k in left) { const v = left[k]; delete left[k]; return `${k}=${v}`; } return l; });
+  while (lines.length && lines[lines.length - 1] === '') lines.pop();
+  for (const k in left) lines.push(`${k}=${left[k]}`);
+  fs.writeFileSync(f, lines.join(WIN ? '\r\n' : '\n') + (WIN ? '\r\n' : '\n'));
+}
+function within(base, rel) { const p = path.resolve(base, rel || '.'); if (p !== base && !p.startsWith(base + path.sep)) throw new Error('Path outside server folder'); return p; }
+// compares versions like 21.1.99 and 21.1.268 by number, not as text
+function cmpVer(a, b) {
+  const x = String(a).split(/[.\-+]/), y = String(b).split(/[.\-+]/);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const p = parseInt(x[i] || '0', 10), q = parseInt(y[i] || '0', 10);
+    if ((p || 0) !== (q || 0)) return (p || 0) - (q || 0);
+  }
+  return 0;
+}
+// the NeoForge version the pack's own start script asks for (e.g. ATM's startserver.bat)
+function wantedNeoForge(dir) {
+  for (const f of ['startserver.bat', 'startserver.sh', 'run.bat', 'run.sh']) {
+    try { const m = fs.readFileSync(path.join(dir, f), 'utf8').match(/NEOFORGE_VERSION\s*=\s*"?([0-9][\w.\-]*)/i); if (m) return m[1]; } catch {}
+  }
+  return null;
+}
+function findArgsFile(dir) {
+  const name = WIN ? 'win_args.txt' : 'unix_args.txt';
+  const want = wantedNeoForge(dir);
+  if (want && exists(path.join(dir, 'libraries/net/neoforged/neoforge', want, name)))
+    return { rel: `libraries/net/neoforged/neoforge/${want}/${name}`, loader: 'neoforge', version: want };
+  for (const base of ['libraries/net/neoforged/neoforge', 'libraries/net/minecraftforge/forge', 'libraries/net/neoforged/forge']) {
+    const b = path.join(dir, base); if (!exists(b)) continue;
+    const vers = fs.readdirSync(b).filter(v => exists(path.join(b, v, name))).sort(cmpVer);
+    if (vers.length) return { rel: `${base}/${vers[vers.length - 1]}/${name}`, loader: base.includes('neoforge') ? 'neoforge' : 'forge', version: vers[vers.length - 1] };
+  }
+  return null;
+}
+// Which Java a pack needs, from its loader version. null = unknown.
+function javaNeeded(dir) {
+  const a = findArgsFile(dir); const v = (a && a.version) || wantedNeoForge(dir); if (!v) return null;
+  const [maj, min] = v.split('.').map(n => parseInt(n, 10));
+  if (!a || a.loader === 'neoforge') {
+    if (maj >= 26) return 25;                       // Minecraft 26.x
+    if (maj === 21 || (maj === 20 && min >= 5)) return 21; // Minecraft 1.20.5 - 1.21.x
+    if (maj === 20) return 17;
+  } else if (a.loader === 'forge') {
+    if (maj >= 51) return 21; if (maj >= 37) return 17;
+  }
+  return null;
+}
+// Finds an installed Java of that version in the usual folders (Windows).
+function findJava(major) {
+  if (!WIN || !major) return null;
+  const pf = process.env.ProgramFiles || 'C:\\Program Files';
+  const places = [['Eclipse Adoptium', `jdk-${major}`], ['Eclipse Adoptium', `jre-${major}`], ['Java', `jdk-${major}`], ['Microsoft', `jdk-${major}`], ['Zulu', `zulu-${major}`], ['Amazon Corretto', `jdk${major}`], ['BellSoft', `LibericaJDK-${major}`]];
+  for (const [vendor, prefix] of places) {
+    const b = path.join(pf, vendor); if (!exists(b)) continue;
+    for (const d of fs.readdirSync(b).filter(d => d.toLowerCase().startsWith(prefix.toLowerCase())).sort(cmpVer).reverse()) {
+      const j = path.join(b, d, 'bin', 'java.exe');
+      if (d.slice(prefix.length).match(/^($|[.\-_+])/) && exists(j)) return j;
+    }
+  }
+  return null;
+}
+function javaFor(s) { return s.javaPath || findJava(javaNeeded(s.dir)) || 'java'; }
+function findJar(dir) {
+  try { const jars = fs.readdirSync(dir).filter(f => f.endsWith('.jar') && !/installer/i.test(f));
+    return jars.find(f => /fabric|paper|purpur|server|minecraft|quilt/i.test(f)) || jars[0] || null; } catch { return null; }
+}
+function readRam(dir) {
+  try { const m = fs.readFileSync(path.join(dir, 'user_jvm_args.txt'), 'utf8').match(/^\s*-Xmx(\d+)([GgMm])/m); if (m) return m[2].toLowerCase() === 'g' ? +m[1] : Math.round(m[1] / 1024); } catch {}
+  return null;
+}
+function writeRam(dir, gb) {
+  const f = path.join(dir, 'user_jvm_args.txt'); let t = '';
+  try { t = fs.readFileSync(f, 'utf8'); } catch { t = '# JVM arguments (written by the dashboard)\n'; }
+  t = t.split(/\r?\n/).filter(l => !/^\s*-Xm[xs]/.test(l)).join('\n').replace(/\n*$/, '\n');
+  t += `-Xms${Math.min(4, gb)}G\n-Xmx${gb}G\n`;
+  fs.writeFileSync(f, t);
+}
+
+// ---------- Discord ----------
+const ALERT_TITLE = { start: 'Server is UP', stop: 'Server stopped', crash: 'Server crashed', join: 'joined', leave: 'left', backup: 'Backup saved', daily: 'Daily restart', lag: 'Server is lagging', disk: 'Disk space is low' };
+// Posts an alert to the alerts webhook (or the status one if that's all there is).
+function discord(kind, server, text, title) {
+  const d = cfg.discord, url = d.webhook || d.statusWebhook; if (!url || !d.events?.[kind]) return;
+  const head = title || (server ? `${ALERT_TITLE[kind] || kind} - ${server.name}` : ALERT_TITLE[kind] || 'Dashboard');
+  D.post(url, { username: 'Server Console', embeds: [D.alertEmbed(kind, head, text)] }).catch(e => console.log('Discord alert failed: ' + e.message));
+}
+
+// ---------- server process manager ----------
+const POLL_RE = /There are \d+ of a max|Mean tick time|Mean TPS|ms\/tick|TPS from last|\bTPS:|Turned off world auto-saving|Turned on world auto-saving|Automatic saving is now (enabled|disabled)|Saving the game \(this may take a moment!\)|Saved the game/;
+const procs = new Map();
+
+class Mc {
+  constructor(s) {
+    this.s = s; this.child = null; this.state = 'stopped'; this.log = []; this.clients = new Set();
+    this.players = new Set(); this.maxPlayers = null; this.tps = null; this.mspt = null; this.ram = null; this.cpu = null;
+    this.startedAt = null; this.readyAt = null; this.hist = []; this.crashes = []; this.lastCpu = null; this.suppressUntil = 0;
+    this.statsT = setInterval(() => this.sample(), WIN ? 8000 : 5000);
+    this.pollT = setInterval(() => this.poll(), 20000);
+    this.busy = null; this.lastBackup = Date.now(); this.warned = {};
+    this.restarting = false; this.lastCrash = null; this.mcVersion = null; this.downSince = Date.now();
+    this.lagCount = 0; this.lagAlerted = false; this.statusSentAt = 0; this.statusBusy = false; this.statusAgain = false;
+    // reuse the live status message ServerCheck.ps1 already posted, if it is in this server folder
+    if (!s.discordStatusId) try {
+      for (const d of fs.readdirSync(s.dir)) if (/ServerCheck$/i.test(d)) { const id = fs.readFileSync(path.join(s.dir, d, 'status-message-id.txt'), 'utf8').trim(); if (/^\d+$/.test(id)) { s.discordStatusId = id; save(); break; } }
+    } catch {}
+    setTimeout(() => this.pushStatus(true), 4000);
+  }
+  // ---- Discord live status (one message per server that edits itself) ----
+  discordInfo() {
+    const props = readProps(this.dir), address = this.s.address || cfg.discord.address;
+    return { name: this.s.name, state: this.state, restarting: this.restarting, address, players: [...this.players], maxPlayers: this.maxPlayers || +props['max-players'] || null,
+      tps: this.tps, mspt: this.mspt, readyAt: this.readyAt, motd: props.motd, packName: this.s.packName, mcVersion: this.mcVersion, ram: this.ram, sys: sysNow,
+      crash: this.lastCrash && this.lastCrash.summary, downSince: this.state === 'stopped' || this.state === 'crashed' ? this.downSince : null,
+      icon: address ? `https://api.mcsrvstat.us/icon/${encodeURIComponent(address)}` : null, intervalSec: 60 };
+  }
+  // force = something changed (state, join...): send soon. Otherwise at most once a minute.
+  async pushStatus(force) {
+    const d = cfg.discord, url = d.statusWebhook || d.webhook; if (!d.liveStatus || !url) return;
+    if (this.statusBusy) { this.statusAgain = true; return; }
+    const gap = Date.now() - this.statusSentAt; if (gap < (force ? 5000 : 60000)) { if (force) { this.statusAgain = true; setTimeout(() => this.flushStatus(), 5000 - gap); } return; }
+    this.statusBusy = true; this.statusSentAt = Date.now();
+    const payload = { embeds: [D.statusEmbed(this.discordInfo())] };
+    try {
+      if (this.s.discordStatusId) {
+        try { await D.edit(url, this.s.discordStatusId, payload); }
+        catch (e) { if (e.status !== 404 && e.status !== 403) throw e; this.s.discordStatusId = ''; }
+      }
+      if (!this.s.discordStatusId) { const msg = await D.post(url, { username: `${this.s.name} Status`, ...payload }, true); this.s.discordStatusId = msg && msg.id || ''; save(); }
+    } catch (e) { console.log(`Discord status for ${this.s.name} failed: ${e.message}`); }
+    finally { this.statusBusy = false; }
+  }
+  flushStatus() { if (this.statusAgain) { this.statusAgain = false; this.pushStatus(true); } }
+  get dir() { return this.s.dir; }
+  push(line, kind = 'out') {
+    const e = { t: Date.now(), kind, line };
+    this.log.push(e); if (this.log.length > 2000) this.log.splice(0, this.log.length - 2000);
+    this.send({ type: 'log', ...e });
+  }
+  send(msg) { const d = `data: ${JSON.stringify(msg)}\n\n`; for (const c of this.clients) c.write(d); }
+  status() {
+    return { id: this.s.id, name: this.s.name, state: this.state, busy: this.busy, restarting: this.restarting, crash: this.lastCrash && { summary: this.lastCrash.summary, at: this.lastCrash.at, count: this.lastCrash.items.length }, players: [...this.players], maxPlayers: this.maxPlayers, tps: this.tps, mspt: this.mspt, ram: this.ram, cpu: this.cpu, startedAt: this.startedAt, readyAt: this.readyAt, ramMax: readRam(this.dir) || this.s.ramGB || null };
+  }
+  setState(st) { const was = this.state; this.state = st; if ((st === 'stopped' || st === 'crashed') && was !== 'stopped' && was !== 'crashed') this.downSince = Date.now(); this.send({ type: 'status', status: this.status() }); this.pushStatus(true); }
+  info(msg) { this.push(msg, 'info'); }
+
+  launchPlan() {
+    const java = javaFor(this.s);
+    if (this.s.customCmd) return { cmd: this.s.customCmd, args: [], shell: true, label: this.s.customCmd };
+    const a = findArgsFile(this.dir);
+    if (a) {
+      const args = []; if (exists(path.join(this.dir, 'user_jvm_args.txt'))) args.push('@user_jvm_args.txt'); else args.push(`-Xmx${this.s.ramGB || 8}G`);
+      args.push('@' + a.rel, 'nogui'); return { cmd: java, args, label: `${a.loader} ${a.version}`, loader: a.loader };
+    }
+    const jar = findJar(this.dir);
+    if (jar) return { cmd: java, args: [`-Xmx${readRam(this.dir) || this.s.ramGB || 4}G`, '-jar', jar, 'nogui'], label: jar };
+    return null;
+  }
+
+  async start() {
+    if (this.child || this.busy === 'install') return;
+    try { fs.writeFileSync(path.join(this.dir, 'eula.txt'), 'eula=true\n'); } catch {}
+    const want = this.s.customCmd ? null : wantedNeoForge(this.dir);
+    if (want && !exists(path.join(this.dir, 'libraries/net/neoforged/neoforge', want, WIN ? 'win_args.txt' : 'unix_args.txt'))) {
+      this.info(`This pack version needs NeoForge ${want}. Installing it first (your memory settings are kept).`);
+      if (!await this.install(want)) return;
+    }
+    const myPort = readProps(this.dir)['server-port'] || '25565';
+    const clash = [...procs.values()].find(o => o !== this && o.child && (readProps(o.dir)['server-port'] || '25565') === myPort);
+    if (clash) { this.info(`"${clash.s.name}" is already running on port ${myPort}. Stop it first, or give this server a different port in Server settings.`); return this.setState('stopped'); }
+    let plan = this.launchPlan();
+    if (!plan) { const ok = await this.install(); if (!ok) return; plan = this.launchPlan(); }
+    if (!plan) { this.info('Could not find how to start this server. Set a custom start command in Server settings.'); return this.setState('stopped'); }
+    this.loader = plan.loader || findArgsFile(this.dir)?.loader || (wantedNeoForge(this.dir) ? 'neoforge' : null) || (/fabric/i.test(plan.label) ? 'fabric' : /paper|purpur/i.test(plan.label) ? 'paper' : 'vanilla');
+    this.players.clear(); this.tps = this.mspt = null; this.ram = this.cpu = null; this.lastCpu = null;
+    this.info(`Starting (${plan.label})`);
+    const child = spawn(plan.cmd, plan.args, { cwd: this.dir, shell: !!plan.shell, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    this.child = child; this.startedAt = Date.now(); this.readyAt = null; this.stopping = false; this.setState('starting');
+    const onData = kind => { let buf = ''; return d => { buf += d.toString(); let i; while ((i = buf.indexOf('\n')) >= 0) { this.line(buf.slice(0, i).replace(/\r$/, ''), kind); buf = buf.slice(i + 1); } }; };
+    child.stdout.on('data', onData('out')); child.stderr.on('data', onData('err'));
+    child.stdin.on('error', () => {});
+    child.on('error', e => { this.info(`Could not start: ${e.message}. Is Java 21 installed? Set the Java path in Server settings.`); });
+    child.on('exit', code => this.exited(code));
+  }
+  line(l, kind) {
+    if (Date.now() < this.suppressUntil && POLL_RE.test(l)) return this.parsePoll(l);
+    this.push(l, kind); this.parsePoll(l);
+    let m;
+    if ((m = l.match(/Starting minecraft server version ([\w.\-]+)/))) this.mcVersion = m[1];
+    if (/Done \([\d.,]+s\)!/.test(l) && this.state === 'starting') {
+      this.readyAt = Date.now(); this.lastCrash = null; this.setState('running'); setTimeout(() => this.poll(), 1500);
+      const secs = Math.round((this.readyAt - this.startedAt) / 1000), addr = this.s.address || cfg.discord.address;
+      if (this.restarting) { this.restarting = false; discord('start', this.s, `Daily restart finished. Back online${addr ? ` at \`${addr}\`` : ''}.`, `Server is back - ${this.s.name}`); }
+      else discord('start', this.s, `${this.s.name} is online (took ${secs}s).${addr ? ` Join at \`${addr}\`.` : ''}`);
+    } else if ((m = l.match(/\]:\s*([A-Za-z0-9_]{2,16}) joined the game/))) {
+      this.players.add(m[1]); this.send({ type: 'status', status: this.status() }); this.pushStatus(true);
+      discord('join', this.s, `Players online: ${this.players.size}${this.maxPlayers ? '/' + this.maxPlayers : ''}`, `${m[1]} joined`);
+    } else if ((m = l.match(/\]:\s*([A-Za-z0-9_]{2,16}) left the game/))) {
+      this.players.delete(m[1]); this.send({ type: 'status', status: this.status() }); this.pushStatus(true);
+      discord('leave', this.s, `Players online: ${this.players.size}${this.maxPlayers ? '/' + this.maxPlayers : ''}`, `${m[1]} left`);
+    }
+  }
+  parsePoll(l) {
+    let m;
+    if ((m = l.match(/There are (\d+) of a max(?: of)? (\d+) players online:?\s*(.*)$/))) {
+      this.maxPlayers = +m[2]; this.players = new Set(m[3].split(/,\s*/).map(x => x.trim()).filter(Boolean));
+      if (+m[1] === 0) this.players.clear(); this.send({ type: 'status', status: this.status() });
+    } else if (/overall/i.test(l) && /tps/i.test(l)) {
+      const t = l.match(/Mean TPS:\s*([\d.]+)/) || l.match(/([\d.]+)\s*TPS/i); const ms = l.match(/Mean tick time:\s*([\d.]+)/) || l.match(/([\d.]+)\s*ms/);
+      if (t) this.tps = Math.min(20, +t[1]); if (ms) this.mspt = +ms[1]; this.send({ type: 'status', status: this.status() }); this.checkLag();
+    } else if ((m = l.match(/TPS from last 1m, 5m, 15m:\s*\*?([\d.]+)/))) { this.tps = Math.min(20, +m[1]); }
+  }
+  // three low readings in a row (about a minute) = lagging; one alert per lag spell
+  checkLag() {
+    if (this.tps == null || this.state !== 'running') return;
+    if (this.tps < 15) { if (++this.lagCount >= 3 && !this.lagAlerted) { this.lagAlerted = true; discord('lag', this.s, `TPS has been about ${this.tps.toFixed(1)} for a minute (20 is normal). Players will notice lag. Run \`spark profile\` to find the cause.`); this.pushStatus(true); } }
+    else if (this.tps >= 18) { if (this.lagAlerted) discord('lag', this.s, `Back to normal: ${this.tps.toFixed(1)} TPS.`, `Lag is over - ${this.s.name}`); this.lagCount = 0; this.lagAlerted = false; }
+  }
+  write(cmd) { if (!this.child) return false; try { this.child.stdin.write(cmd + '\n'); return true; } catch { return false; } }
+  command(cmd) { cmd = String(cmd).replace(/^\//, '').trim(); if (!cmd) return; this.push('> ' + cmd, 'cmd'); return this.write(cmd); }
+  quiet(cmd) { this.suppressUntil = Date.now() + 4000; this.write(cmd); }
+  poll() {
+    if (this.state !== 'running' || this.busy === 'backup') return;
+    this.quiet('list');
+    const tcmd = this.loader === 'neoforge' ? 'neoforge tps' : this.loader === 'forge' ? 'forge tps' : this.loader === 'paper' ? 'tps' : null;
+    if (tcmd) setTimeout(() => this.quiet(tcmd), 600);
+  }
+  async stop(reason) {
+    if (!this.child) return;
+    this.stopping = true; this.setState('stopping'); this.autoRestartBlocked = true;
+    if (reason) { this.write(`say ${reason}`); await sleep(1000); }
+    this.write('stop');
+    const child = this.child;
+    for (let i = 0; i < 120 && this.child === child; i++) await sleep(1000);
+    if (this.child === child) { this.info('Server did not stop in 2 minutes, forcing it to close.'); this.kill(); }
+  }
+  kill() { if (!this.child) return; const pid = this.child.pid; this.stopping = true; if (WIN) run('taskkill', ['/PID', String(pid), '/T', '/F']); else try { this.child.kill('SIGKILL'); } catch {} }
+  // stop, back up while the server is off (the safest time), start again
+  async dailyRestart() {
+    this.info('Daily restart: stopping, backing up, starting again.');
+    this.restarting = true; discord('daily', this.s, 'Saving, backing up and restarting. Back in a few minutes!');
+    await this.stop('Daily restart. Back in a few minutes!');
+    if (this.s.backup?.onDailyRestart !== false) { try { await this.backup('daily'); } catch (e) { this.info('Daily backup failed: ' + e.message); } }
+    await sleep(1500); this.autoRestartBlocked = false; await this.start();
+  }
+  async restart(reason) { await this.stop(reason || 'Server restarting'); await sleep(1500); this.autoRestartBlocked = false; await this.start(); }
+  exited(code) {
+    const since = this.startedAt || 0;
+    const wasStopping = this.stopping; this.child = null; this.players.clear(); this.ram = this.cpu = this.tps = this.mspt = null; this.lagCount = 0; this.lagAlerted = false;
+    const up = this.startedAt ? Math.round((Date.now() - this.startedAt) / 60000) : 0;
+    this.startedAt = this.readyAt = null;
+    if (wasStopping || code === 0) { this.info(`Server stopped (code ${code}).`); this.setState('stopped'); if (!this.restarting) discord('stop', this.s, `Stopped after ${up} min.`); return; }
+    this.restarting = false;
+    let why = null; try { why = crash.explain(this.dir, since - 5000); } catch {}
+    this.lastCrash = why ? { ...why, at: Date.now(), code } : { summary: null, items: [], at: Date.now(), code };
+    this.info(`Server crashed or closed unexpectedly (code ${code}).`);
+    if (why) for (const it of why.items) this.info(`Problem: ${it.title}. ${it.fix}`);
+    else this.info('No known problem found in the crash report or log. See the crash-reports folder.');
+    this.setState('crashed');
+    const top = why && why.items.find(i => i.kind !== 'collateral');
+    discord('crash', this.s, (top ? `**Why:** ${top.title}\n**Fix:** ${top.fix}` : `Exit code ${code}. No known cause found; check the crash-reports folder.`) + (this.s.autoRestart ? '\nTrying to restart automatically.' : ''));
+    this.crashes = this.crashes.filter(t => Date.now() - t < 10 * 60000); this.crashes.push(Date.now());
+    if (this.s.autoRestart && this.crashes.length <= 3) { this.info('Auto-restart in 10 seconds.'); setTimeout(() => { if (!this.child && this.state === 'crashed') this.start(); }, 10000); }
+    else if (this.s.autoRestart) this.info('Crashed 3 times in 10 minutes, so auto-restart is paused.');
+  }
+
+  async sample() {
+    const now = Date.now();
+    if (this.child && this.child.pid) {
+      const pid = this.child.pid;
+      try {
+        if (WIN) {
+          // sums the process and everything it started (covers startserver.bat -> java)
+          const ps = `$all=Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId; $ids=@(${pid}); $i=0; while($i -lt $ids.Count){ $ids += @($all | ?{ $_.ParentProcessId -eq $ids[$i] } | %{ $_.ProcessId }); $i++ }; $ws=0; $ms=0; foreach($x in $ids){ $p=Get-Process -Id $x -ErrorAction SilentlyContinue; if($p){ $ws+=$p.WorkingSet64; $ms+=$p.TotalProcessorTime.TotalMilliseconds } }; "$ws $ms"`;
+          const r = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps]);
+          const [ws, ms] = r.out.trim().split(/\s+/).map(Number);
+          if (ws) { this.ram = ws; this.cpuFrom(ms, now); }
+        } else {
+          const kids = {}; for (const d of fs.readdirSync('/proc')) { if (!/^\d+$/.test(d)) continue; try { const pp = +fs.readFileSync(`/proc/${d}/stat`, 'utf8').split(') ')[1].split(' ')[1]; (kids[pp] = kids[pp] || []).push(+d); } catch {} }
+          const ids = [pid]; for (let i = 0; i < ids.length; i++) ids.push(...(kids[ids[i]] || []));
+          let ms = 0, ram = 0; for (const id of ids) { try { const st = fs.readFileSync(`/proc/${id}/stat`, 'utf8').split(') ')[1].split(' '); ms += (+st[11] + +st[12]) * 10; ram += +fs.readFileSync(`/proc/${id}/statm`, 'utf8').split(' ')[1] * 4096; } catch {} }
+          if (ram) { this.ram = ram; this.cpuFrom(ms, now); }
+        }
+      } catch {}
+    }
+    const sys = sysNow || sysStats();
+    this.pushStatus(false);
+    const pt = { t: now, players: this.child ? this.players.size : null, tps: this.tps, ram: this.ram, cpu: this.cpu, sysCpu: sys.cpu, sysMem: sys.used };
+    this.hist.push(pt); if (this.hist.length > 720) this.hist.shift();
+    this.send({ type: 'sample', pt, status: this.status(), sys });
+    this.schedules();
+  }
+  cpuFrom(ms, now) { if (this.lastCpu && ms >= this.lastCpu.ms) this.cpu = Math.min(100, ((ms - this.lastCpu.ms) / (now - this.lastCpu.t)) / os.cpus().length * 100); this.lastCpu = { ms, t: now }; }
+
+  // scheduled backups and daily restart
+  schedules() {
+    const b = this.s.backup || {};
+    if (b.everyHours > 0 && this.state === 'running' && !this.busy && Date.now() - this.lastBackup > b.everyHours * 3600000) this.backup('scheduled').catch(() => {});
+    const r = this.s.dailyRestart;
+    if (r && this.state === 'running' && !this.busy) {
+      const [h, m] = r.split(':').map(Number); const d = new Date(); const target = new Date(d); target.setHours(h, m, 0, 0);
+      const mins = (target - d) / 60000, key = target.toDateString();
+      // one warning per threshold, with the real minutes left (checks run every few seconds, so a narrow window could be missed)
+      const due = [10, 5, 1].filter(w => mins <= w && mins > 0 && !this.warned[key + w]);
+      if (due.length) { due.forEach(w => this.warned[key + w] = 1); const left = Math.ceil(mins); this.write(`say Daily restart in ${left} minute${left > 1 ? 's' : ''}. Find a safe spot!`); }
+      if (mins <= 0 && mins > -2 && !this.warned[key]) { this.warned[key] = 1; this.dailyRestart().catch(e => this.info('Daily restart failed: ' + e.message)); }
+    }
+  }
+
+  // backups
+  bdir() { const d = path.join(DATA, 'backups', this.s.id); fs.mkdirSync(d, { recursive: true }); return d; }
+  worldName() { return readProps(this.dir)['level-name'] || 'world'; }
+  async backup(why = 'manual') {
+    if (this.busy) throw new Error('Busy: ' + this.busy);
+    const world = this.worldName(); if (!exists(path.join(this.dir, world))) throw new Error(`No world folder "${world}" yet. Start the server once first.`);
+    this.busy = 'backup'; this.send({ type: 'status', status: this.status() });
+    const live = this.state === 'running';
+    try {
+      if (live) {
+        this.info('Backup: pausing auto-save and flushing the world to disk.');
+        this.write('save-off'); this.write('save-all flush');
+        const t0 = this.log.length; let ok = false;
+        for (let i = 0; i < 60 && !ok; i++) { await sleep(500); ok = this.log.slice(t0).some(e => /Saved the game|All dimensions are saved/.test(e.line)); }
+      }
+      const ext = WIN ? 'zip' : 'tar.gz', file = `${world}_${stamp()}_${why}.${ext}`, out = path.join(this.bdir(), file);
+      this.info(`Backup: writing ${file}`);
+      const r = await run('tar', WIN ? ['-a', '-c', '-f', out, world] : ['-czf', out, world], { cwd: this.dir });
+      if (r.err && !exists(out)) throw new Error('tar failed: ' + (r.errOut || r.err.message));
+      const size = fs.statSync(out).size; this.lastBackup = Date.now();
+      this.info(`Backup done: ${file} (${(size / 1048576).toFixed(0)} MB)`);
+      discord('backup', this.s, `Backup saved: ${file} (${(size / 1048576).toFixed(0)} MB).`);
+      this.prune(); return file;
+    } finally {
+      if (live) this.write('save-on');
+      this.busy = null; this.send({ type: 'status', status: this.status() });
+    }
+  }
+  backups() { const d = this.bdir(); return fs.readdirSync(d).filter(f => /\.(zip|tar\.gz)$/.test(f)).map(f => { const s = fs.statSync(path.join(d, f)); return { file: f, size: s.size, time: s.mtimeMs }; }).sort((a, b) => b.time - a.time); }
+  prune() { const keep = (this.s.backup || {}).keep || 10; for (const b of this.backups().slice(keep)) { if (/_(scheduled|manual|daily)\./.test(b.file)) try { fs.unlinkSync(path.join(this.bdir(), b.file)); } catch {} } }
+  async restore(file) {
+    if (this.child) throw new Error('Stop the server before restoring a backup.');
+    const src = path.join(this.bdir(), path.basename(file)); if (!exists(src)) throw new Error('Backup not found');
+    const world = this.worldName(), cur = path.join(this.dir, world);
+    this.busy = 'restore'; this.send({ type: 'status', status: this.status() });
+    try {
+      if (exists(cur)) { const moved = `${world}_before-restore_${stamp()}`; fs.renameSync(cur, path.join(this.dir, moved)); this.info(`Restore: current world moved to ${moved}`); }
+      const r = await run('tar', ['-xf', src], { cwd: this.dir }); if (r.err) throw new Error('Extract failed: ' + r.errOut);
+      this.info(`Restore done from ${file}.`);
+    } finally { this.busy = null; this.send({ type: 'status', status: this.status() }); }
+  }
+
+  // first-time install of NeoForge/Forge if the pack only ships an installer or start script
+  async install(want = null) {
+    this.setState('starting'); this.busy = 'install';
+    try {
+      let inst = want ? `neoforge-${want}-installer.jar` : fs.readdirSync(this.dir).find(f => /installer.*\.jar$/i.test(f));
+      if (want && !exists(path.join(this.dir, inst))) {
+        this.info(`Downloading NeoForge ${want} installer...`);
+        await download(`https://maven.neoforged.net/releases/net/neoforged/neoforge/${want}/neoforge-${want}-installer.jar`, path.join(this.dir, inst));
+      }
+      if (!inst) {
+        const script = ['startserver.bat', 'startserver.sh', 'run.bat', 'run.sh'].map(f => path.join(this.dir, f)).find(exists);
+        const txt = script ? fs.readFileSync(script, 'utf8') : '';
+        const m = txt.match(/NEOFORGE_VERSION\s*=\s*"?([0-9][\w.\-]*)/i);
+        if (m) {
+          const v = m[1]; inst = `neoforge-${v}-installer.jar`;
+          this.info(`Downloading NeoForge ${v} installer...`);
+          await download(`https://maven.neoforged.net/releases/net/neoforged/neoforge/${v}/neoforge-${v}-installer.jar`, path.join(this.dir, inst));
+        }
+      }
+      if (!inst) { this.info('No installer found. If this pack has its own start script, set it as a custom start command in Server settings (e.g. startserver.bat).'); this.setState('stopped'); return false; }
+      this.info(`Installing server files with ${inst} (takes a minute or two)...`);
+      const jvmArgs = path.join(this.dir, 'user_jvm_args.txt'), keep = exists(jvmArgs) ? fs.readFileSync(jvmArgs) : null;
+      await new Promise(res => { const c = spawn(javaFor(this.s), ['-jar', inst, '--installServer'], { cwd: this.dir, windowsHide: true });
+        const f = d => d.toString().split(/\r?\n/).filter(Boolean).slice(-3).forEach(l => this.push(l, 'out')); c.stdout.on('data', f); c.stderr.on('data', f);
+        c.on('error', e => { this.info('Java not found: ' + e.message); res(); }); c.on('exit', res); });
+      if (keep) fs.writeFileSync(jvmArgs, keep); // the installer can overwrite memory settings: put them back
+      const ok = want ? exists(path.join(this.dir, 'libraries/net/neoforged/neoforge', want, WIN ? 'win_args.txt' : 'unix_args.txt')) : !!findArgsFile(this.dir);
+      this.info(ok ? 'Install finished.' : 'Install did not produce the expected files.'); if (!ok) this.setState('stopped');
+      return ok;
+    } catch (e) { this.info('Install failed: ' + e.message); this.setState('stopped'); return false; }
+    finally { this.busy = null; }
+  }
+}
+function download(url, dest, redirects = 5) {
+  return new Promise((res, rej) => https.get(url, r => {
+    if (r.statusCode >= 300 && r.statusCode < 400 && r.headers.location && redirects) { r.resume(); return download(new URL(r.headers.location, url).href, dest, redirects - 1).then(res, rej); }
+    if (r.statusCode !== 200) { r.resume(); return rej(new Error('Download failed: HTTP ' + r.statusCode)); }
+    const f = fs.createWriteStream(dest); r.pipe(f); f.on('finish', () => f.close(res)); f.on('error', rej);
+  }).on('error', rej));
+}
+
+let lastSys = null;
+function sysStats() {
+  const c = os.cpus(); let idle = 0, tot = 0; for (const x of c) { for (const k in x.times) tot += x.times[k]; idle += x.times.idle; }
+  let cpu = null; if (lastSys) cpu = 100 * (1 - (idle - lastSys.idle) / Math.max(1, tot - lastSys.tot)); lastSys = { idle, tot };
+  return { cpu, used: os.totalmem() - os.freemem(), total: os.totalmem(), cores: c.length };
+}
+let sysNow = null; setInterval(() => { sysNow = sysStats(); }, 5000);
+
+// ---------- disk space watch ----------
+const diskWarned = {};
+function checkDisks() {
+  const roots = new Map();
+  for (const d of [DATA, ...cfg.servers.map(s => s.dir)]) { const r = health.disk(d); if (r) roots.set(r.root, r); }
+  for (const [root, r] of roots) {
+    const gb = r.free / 2 ** 30;
+    if (gb < cfg.health.minFreeGB) {
+      if (!diskWarned[root] || Date.now() - diskWarned[root] > 86400000) { diskWarned[root] = Date.now(); discord('disk', null, `Only ${gb.toFixed(1)} GB free on ${root}. A full drive can corrupt a world. Delete old backups or other files.`, `Disk space is low on ${root}`); }
+    } else delete diskWarned[root];
+  }
+}
+setTimeout(checkDisks, 20000); setInterval(checkDisks, 10 * 60000);
+
+for (const s of cfg.servers) procs.set(s.id, new Mc(s));
+// start servers marked "start when the dashboard opens" (only one per port can actually run)
+setTimeout(() => { for (const p of procs.values()) if (p.s.autoStart && !p.child) { p.info('Starting automatically because the dashboard just opened.'); p.start().catch(e => p.info(e.message)); } }, 3000);
+const srv = id => { const p = procs.get(id); if (!p) throw Object.assign(new Error('Server not found'), { code: 404 }); return p; };
+
+// ---------- auth ----------
+function hashPw(pw, salt = crypto.randomBytes(16).toString('hex')) { return { salt, hash: crypto.scryptSync(String(pw), salt, 32).toString('hex') }; }
+function checkPw(pw) { if (!cfg.auth) return false; const h = hashPw(pw, cfg.auth.salt).hash; return crypto.timingSafeEqual(Buffer.from(h, 'hex'), Buffer.from(cfg.auth.hash, 'hex')); }
+function cookies(req) { const o = {}; (req.headers.cookie || '').split(';').forEach(p => { const i = p.indexOf('='); if (i > 0) o[p.slice(0, i).trim()] = decodeURIComponent(p.slice(i + 1).trim()); }); return o; }
+function authed(req) { const sid = cookies(req).mcd; const s = sid && cfg.sessions[sid]; return !!(s && s > Date.now()); }
+function newSession(res) { const sid = crypto.randomBytes(24).toString('hex'); cfg.sessions[sid] = Date.now() + 30 * 86400000; save(); res.setHeader('Set-Cookie', `mcd=${sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${30 * 86400}`); }
+const tries = new Map();
+
+// ---------- http ----------
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json' };
+function json(res, code, obj) { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(obj)); }
+function body(req, limit = 2e6) { return new Promise((res, rej) => { let b = ''; req.on('data', d => { b += d; if (b.length > limit) { rej(new Error('Too large')); req.destroy(); } }); req.on('end', () => { try { res(b ? JSON.parse(b) : {}); } catch { rej(new Error('Bad JSON')); } }); }); }
+function serverInfo(s) {
+  const p = procs.get(s.id), a = findArgsFile(s.dir), props = readProps(s.dir);
+  return { ...s, status: p.status(), loader: a ? `${a.loader} ${a.version}` : (findJar(s.dir) || null), eula: /eula\s*=\s*true/i.test((() => { try { return fs.readFileSync(path.join(s.dir, 'eula.txt'), 'utf8'); } catch { return ''; } })()), ram: readRam(s.dir) || s.ramGB || null, props, folderOk: exists(s.dir) };
+}
+function addServer(name, dir) {
+  dir = path.resolve(dir);
+  if (!exists(dir) || !fs.statSync(dir).isDirectory()) throw new Error('That folder does not exist: ' + dir);
+  // if the folder holds exactly one sub-folder and nothing else useful, step into it (typical of zipped server packs)
+  const items = fs.readdirSync(dir).filter(f => !f.startsWith('.') && f !== '__MACOSX');
+  if (items.length === 1 && fs.statSync(path.join(dir, items[0])).isDirectory()) dir = path.join(dir, items[0]);
+  if (cfg.servers.some(s => path.resolve(s.dir) === dir)) throw new Error('That server is already in the dashboard.');
+  const id = crypto.randomBytes(5).toString('hex');
+  const s = { id, name: name || path.basename(dir), dir, javaPath: '', customCmd: '', ramGB: readRam(dir) || 8, autoRestart: true, dailyRestart: '', backup: { everyHours: 6, keep: 10 } };
+  cfg.servers.push(s); procs.set(id, new Mc(s)); save(); return s;
+}
+
+const routes = [];
+const R = (m, re, fn) => routes.push({ m, re: new RegExp('^' + re + '$'), fn });
+
+R('GET', '/api/state', async (req, res) => json(res, 200, { needsPassword: !cfg.auth, authed: authed(req) }));
+R('POST', '/api/setup', async (req, res) => {
+  if (cfg.auth) return json(res, 400, { error: 'Already set up' });
+  const { password } = await body(req); if (!password || password.length < 6) return json(res, 400, { error: 'Use at least 6 characters.' });
+  cfg.auth = hashPw(password); newSession(res); save(); json(res, 200, { ok: true });
+});
+R('POST', '/api/login', async (req, res) => {
+  const ip = req.socket.remoteAddress, t = tries.get(ip) || { n: 0, until: 0 };
+  if (t.until > Date.now()) return json(res, 429, { error: 'Too many tries. Wait a minute.' });
+  const { password } = await body(req);
+  if (!checkPw(password || '')) { t.n++; if (t.n >= 5) { t.until = Date.now() + 60000; t.n = 0; } tries.set(ip, t); return json(res, 401, { error: 'Wrong password.' }); }
+  tries.delete(ip); newSession(res); json(res, 200, { ok: true });
+});
+R('POST', '/api/logout', async (req, res) => { delete cfg.sessions[cookies(req).mcd]; save(); res.setHeader('Set-Cookie', 'mcd=; Path=/; Max-Age=0'); json(res, 200, { ok: true }); });
+
+R('GET', '/api/servers', async (req, res) => json(res, 200, { servers: cfg.servers.map(serverInfo), sys: { ...sysStats(), platform: process.platform } }));
+R('POST', '/api/servers', async (req, res) => { const { name, dir } = await body(req); json(res, 200, { server: serverInfo(addServer(name, dir)) }); });
+R('POST', '/api/import-zip', async (req, res) => {
+  const { name, zip } = await body(req); if (!zip || !exists(zip)) throw new Error('Zip file not found: ' + zip);
+  json(res, 200, { server: serverInfo(await extractAndAdd(name, zip)) });
+});
+R('POST', '/api/upload', async (req, res, url) => {
+  const name = (url.searchParams.get('name') || 'server').replace(/[^\w\- .]/g, '').slice(0, 40) || 'server';
+  const tmp = path.join(DATA, 'uploads', `${Date.now()}.zip`);
+  await new Promise((ok, bad) => { const f = fs.createWriteStream(tmp); req.pipe(f); f.on('finish', ok); f.on('error', bad); req.on('error', bad); });
+  try { json(res, 200, { server: serverInfo(await extractAndAdd(name, tmp)) }); } finally { fs.unlink(tmp, () => {}); }
+});
+async function extractAndAdd(name, zip) {
+  const safe = (name || path.basename(zip, '.zip')).replace(/[^\w\- .]/g, '').trim() || 'server';
+  let dest = path.join(ROOT, 'servers', safe), n = 2; while (exists(dest)) dest = path.join(ROOT, 'servers', `${safe} ${n++}`);
+  fs.mkdirSync(dest, { recursive: true });
+  const r = WIN ? await run('tar', ['-xf', zip, '-C', dest]) : await run('unzip', ['-q', zip, '-d', dest]);
+  if (r.err) throw new Error('Could not unzip: ' + (r.errOut || r.err.message));
+  return addServer(name || safe, dest);
+}
+R('GET', '/api/browse', async (req, res, url) => {
+  let p = url.searchParams.get('path');
+  if (!p) { if (WIN) { const drives = []; for (const c of 'CDEFGHIJKLMNOPQRSTUVWXYZ') if (exists(c + ':\\')) drives.push({ name: c + ':\\', path: c + ':\\' }); return json(res, 200, { path: '', parent: null, dirs: [{ name: 'Home folder', path: os.homedir() }, { name: 'Desktop', path: path.join(os.homedir(), 'Desktop') }, { name: 'Downloads', path: path.join(os.homedir(), 'Downloads') }, ...drives], files: [] }); } p = os.homedir(); }
+  p = path.resolve(p); const ents = fs.readdirSync(p, { withFileTypes: true }).filter(e => !e.name.startsWith('.') && !e.name.startsWith('$'));
+  const parent = path.dirname(p) === p ? '' : path.dirname(p);
+  json(res, 200, { path: p, parent, isServer: ['server.properties', 'startserver.bat', 'startserver.sh', 'user_jvm_args.txt', 'eula.txt'].some(f => exists(path.join(p, f))), dirs: ents.filter(e => e.isDirectory()).map(e => ({ name: e.name, path: path.join(p, e.name) })).sort((a, b) => a.name.localeCompare(b.name)), files: ents.filter(e => e.isFile() && /\.zip$/i.test(e.name)).map(e => ({ name: e.name, path: path.join(p, e.name) })) });
+});
+R('GET', '/api/servers/(\\w+)', async (req, res, url, [id]) => json(res, 200, { server: serverInfo(srv(id).s) }));
+R('PUT', '/api/servers/(\\w+)', async (req, res, url, [id]) => {
+  const p = srv(id), b = await body(req), s = p.s;
+  for (const k of ['name', 'javaPath', 'customCmd', 'dailyRestart', 'address', 'packName']) if (k in b) s[k] = String(b[k] || '').trim();
+  procs.get(id).pushStatus(true);
+  if ('autoRestart' in b) s.autoRestart = !!b.autoRestart;
+  if ('autoStart' in b) {
+    s.autoStart = !!b.autoStart;
+    // two servers on the same port can't both start: keep only this one
+    if (s.autoStart) { const port = readProps(s.dir)['server-port'] || '25565'; for (const o of cfg.servers) if (o !== s && o.autoStart && (readProps(o.dir)['server-port'] || '25565') === port) o.autoStart = false; }
+  }
+  if (b.backup) s.backup = { ...(s.backup || {}), everyHours: Math.max(0, +b.backup.everyHours || 0), keep: Math.max(1, +b.backup.keep || 10) };
+  if (b.ramGB) { s.ramGB = Math.max(1, Math.min(64, +b.ramGB)); try { writeRam(s.dir, s.ramGB); } catch {} }
+  if (b.eula) fs.writeFileSync(path.join(s.dir, 'eula.txt'), 'eula=true\n');
+  if (b.props && typeof b.props === 'object') { const clean = {}; for (const [k, v] of Object.entries(b.props)) if (/^[\w.\-]+$/.test(k)) clean[k] = String(v).replace(/[\r\n]/g, ' '); writeProps(s.dir, clean); }
+  save(); json(res, 200, { server: serverInfo(s) });
+});
+R('DELETE', '/api/servers/(\\w+)', async (req, res, url, [id]) => {
+  const p = srv(id); if (p.child) throw new Error('Stop the server first.');
+  clearInterval(p.statsT); clearInterval(p.pollT); procs.delete(id); cfg.servers = cfg.servers.filter(s => s.id !== id); save(); json(res, 200, { ok: true });
+});
+R('GET', '/api/servers/(\\w+)/java', async (req, res, url, [id]) => {
+  const p = srv(id), java = javaFor(p.s); const r = await run(java, ['-version']);
+  const txt = (r.errOut + r.out).trim(); const m = txt.match(/version "(\d+)(?:\.(\d+))?/);
+  json(res, 200, { ok: !r.err || !!m, text: txt.split('\n').find(l => /version/i.test(l)) || txt.split('\n')[0] || (r.err && r.err.message), major: m ? (+m[1] === 1 ? +m[2] : +m[1]) : null, needed: javaNeeded(p.s.dir), path: java });
+});
+for (const a of ['start', 'stop', 'restart', 'kill']) R('POST', `/api/servers/(\\w+)/${a}`, async (req, res, url, [id]) => { const p = srv(id); p[a]().catch(e => p.info(e.message)); json(res, 200, { ok: true }); });
+R('POST', '/api/servers/(\\w+)/command', async (req, res, url, [id]) => { const { cmd } = await body(req); const ok = srv(id).command(cmd); json(res, ok ? 200 : 400, ok ? { ok } : { error: 'Server is not running.' }); });
+R('GET', '/api/servers/(\\w+)/events', async (req, res, url, [id]) => {
+  const p = srv(id);
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+  res.write(`data: ${JSON.stringify({ type: 'init', log: p.log.slice(-600), hist: p.hist, status: p.status(), sys: sysStats() })}\n\n`);
+  p.clients.add(res); const ka = setInterval(() => res.write(': ka\n\n'), 25000);
+  req.on('close', () => { clearInterval(ka); p.clients.delete(res); });
+});
+R('GET', '/api/servers/(\\w+)/backups', async (req, res, url, [id]) => json(res, 200, { backups: srv(id).backups() }));
+R('POST', '/api/servers/(\\w+)/backups', async (req, res, url, [id]) => json(res, 200, { file: await srv(id).backup('manual') }));
+R('POST', '/api/servers/(\\w+)/restore', async (req, res, url, [id]) => { const { file } = await body(req); await srv(id).restore(file); json(res, 200, { ok: true }); });
+R('DELETE', '/api/servers/(\\w+)/backups', async (req, res, url, [id]) => { const f = path.join(srv(id).bdir(), path.basename(url.searchParams.get('file') || '')); fs.unlinkSync(f); json(res, 200, { ok: true }); });
+R('GET', '/api/servers/(\\w+)/backup-file', async (req, res, url, [id]) => {
+  const f = path.join(srv(id).bdir(), path.basename(url.searchParams.get('file') || '')); if (!exists(f)) return json(res, 404, { error: 'Not found' });
+  res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': fs.statSync(f).size, 'content-disposition': `attachment; filename="${path.basename(f)}"` }); fs.createReadStream(f).pipe(res);
+});
+R('GET', '/api/servers/(\\w+)/files', async (req, res, url, [id]) => {
+  const base = path.resolve(srv(id).dir), p = within(base, url.searchParams.get('path') || '.'), st = fs.statSync(p);
+  if (st.isDirectory()) {
+    const items = fs.readdirSync(p, { withFileTypes: true }).map(e => { let size = 0, mtime = 0; try { const s = fs.statSync(path.join(p, e.name)); size = s.size; mtime = s.mtimeMs; } catch {} return { name: e.name, dir: e.isDirectory(), size, mtime }; })
+      .sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name));
+    return json(res, 200, { path: path.relative(base, p).split(path.sep).join('/'), items });
+  }
+  if (st.size > 2e6) return json(res, 400, { error: 'File is too big to edit here (over 2 MB).' });
+  const buf = fs.readFileSync(p); if (buf.includes(0)) return json(res, 400, { error: 'This is not a text file.' });
+  json(res, 200, { path: path.relative(base, p).split(path.sep).join('/'), content: buf.toString('utf8') });
+});
+R('PUT', '/api/servers/(\\w+)/files', async (req, res, url, [id]) => {
+  const base = path.resolve(srv(id).dir), { path: rel, content } = await body(req, 4e6), p = within(base, rel);
+  if (exists(p)) fs.copyFileSync(p, p + '.bak'); fs.writeFileSync(p, String(content)); json(res, 200, { ok: true });
+});
+R('GET', '/api/settings', async (req, res) => {
+  const nets = []; for (const [n, list] of Object.entries(os.networkInterfaces())) for (const a of list || []) if (a.family === 'IPv4' && !a.internal) nets.push({ name: n, ip: a.address, tailscale: /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(a.address) });
+  json(res, 200, { discord: cfg.discord, health: cfg.health, eventKeys: EVENT_KEYS, port: PORT, nets, host: os.hostname() });
+});
+R('PUT', '/api/settings', async (req, res) => {
+  const b = await body(req);
+  if (b.discord) {
+    const hook = k => { const v = String(b.discord[k] ?? cfg.discord[k] ?? '').trim(); if (v && !D.validUrl(v)) throw new Error('That is not a Discord webhook URL: ' + k); return v; };
+    const statusHook = hook('statusWebhook'), changed = statusHook !== cfg.discord.statusWebhook;
+    cfg.discord = { webhook: hook('webhook'), statusWebhook: statusHook, address: String(b.discord.address ?? cfg.discord.address ?? '').trim(),
+      liveStatus: b.discord.liveStatus !== undefined ? !!b.discord.liveStatus : cfg.discord.liveStatus, events: Object.fromEntries(EVENT_KEYS.map(k => [k, !!b.discord.events?.[k]])) };
+    if (changed) for (const s of cfg.servers) s.discordStatusId = ''; // a new channel gets new status messages
+    for (const p of procs.values()) { p.statusSentAt = 0; p.pushStatus(true); }
+  }
+  if (b.health) cfg.health = { minFreeGB: Math.max(1, +b.health.minFreeGB || 20) };
+  if (b.newPassword) { if (!checkPw(b.oldPassword || '')) return json(res, 400, { error: 'Current password is wrong.' }); if (b.newPassword.length < 6) return json(res, 400, { error: 'Use at least 6 characters.' }); cfg.auth = hashPw(b.newPassword); cfg.sessions = {}; newSession(res); }
+  save(); json(res, 200, { ok: true });
+});
+R('POST', '/api/discord-test', async (req, res) => { const { webhook } = await body(req); await D.post(webhook || cfg.discord.webhook || cfg.discord.statusWebhook, { username: 'Server Console', embeds: [D.alertEmbed('info', 'Test message', 'Your Server Console can post to this channel.')] }); json(res, 200, { ok: true }); });
+
+// ---------- problems (crash explanations) and mods ----------
+const MODS_OFF = 'mods-disabled';
+const listJars = d => { try { return fs.readdirSync(d).filter(f => /\.jar$/i.test(f)).sort(); } catch { return []; } };
+R('GET', '/api/servers/(\\w+)/problems', async (req, res, url, [id]) => {
+  const p = srv(id); let latest = null; try { latest = crash.explain(p.dir, 0); } catch {}
+  json(res, 200, { lastCrash: p.lastCrash, latest, disabled: listJars(path.join(p.dir, MODS_OFF)) });
+});
+R('POST', '/api/servers/(\\w+)/disable-mod', async (req, res, url, [id]) => {
+  const p = srv(id); if (p.child) throw new Error('Stop the server first.');
+  const f = path.basename(String((await body(req)).file || '')); if (!/\.jar$/i.test(f)) throw new Error('Not a mod file.');
+  const from = path.join(p.dir, 'mods', f); if (!exists(from)) throw new Error(`${f} is not in the mods folder.`);
+  fs.mkdirSync(path.join(p.dir, MODS_OFF), { recursive: true }); fs.renameSync(from, path.join(p.dir, MODS_OFF, f));
+  p.info(`Disabled ${f} (moved to ${MODS_OFF}).`); json(res, 200, { ok: true });
+});
+R('POST', '/api/servers/(\\w+)/enable-mod', async (req, res, url, [id]) => {
+  const p = srv(id); if (p.child) throw new Error('Stop the server first.');
+  const f = path.basename(String((await body(req)).file || '')); const from = path.join(p.dir, MODS_OFF, f); if (!/\.jar$/i.test(f) || !exists(from)) throw new Error('Not found.');
+  fs.renameSync(from, path.join(p.dir, 'mods', f)); p.info(`Enabled ${f} again.`); json(res, 200, { ok: true });
+});
+
+// ---------- health ----------
+R('GET', '/api/health', async (req, res) => {
+  const servers = cfg.servers.map(s => ({ id: s.id, name: s.name, dir: s.dir, disk: health.disk(s.dir), javaNeeded: javaNeeded(s.dir), java: javaFor(s), backups: health.folderSize(path.join(DATA, 'backups', s.id)) }));
+  json(res, 200, { servers, dataDisk: health.disk(DATA), javas: health.javas(), playit: await health.playitRunning(), minFreeGB: cfg.health.minFreeGB, platform: process.platform });
+});
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://x');
+  res.setHeader('x-content-type-options', 'nosniff'); res.setHeader('x-frame-options', 'DENY');
+  try {
+    if (url.pathname.startsWith('/api/')) {
+      if (req.method !== 'GET' && req.headers.origin && new URL(req.headers.origin).host !== req.headers.host) return json(res, 403, { error: 'Bad origin' });
+      const open = ['/api/state', '/api/login', '/api/setup'].includes(url.pathname);
+      if (!open && !authed(req)) return json(res, 401, { error: 'Please log in.' });
+      for (const r of routes) { if (r.m !== req.method) continue; const m = url.pathname.match(r.re); if (m) return await r.fn(req, res, url, m.slice(1)); }
+      return json(res, 404, { error: 'Not found' });
+    }
+    let f = path.join(PUB, path.normalize(decodeURIComponent(url.pathname)).replace(/^([/\\])+/, '')); if (!f.startsWith(PUB)) f = PUB;
+    if (!exists(f) || fs.statSync(f).isDirectory()) f = path.join(PUB, 'index.html');
+    res.writeHead(200, { 'content-type': MIME[path.extname(f)] || 'application/octet-stream', 'cache-control': 'no-cache' }); fs.createReadStream(f).pipe(res);
+  } catch (e) { if (!res.headersSent) json(res, e.code === 404 ? 404 : 400, { error: e.message }); }
+});
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`\n  Server Console is running.\n  On this PC:   http://localhost:${PORT}`);
+  for (const list of Object.values(os.networkInterfaces())) for (const a of list || []) if (a.family === 'IPv4' && !a.internal) console.log(`  On your Wi-Fi/Tailscale: http://${a.address}:${PORT}`);
+  console.log('\n  Keep this window open. Close it to stop the dashboard (it stops running servers too).\n');
+});
+async function shutdown() { console.log('Stopping servers...'); await Promise.all([...procs.values()].filter(p => p.child).map(p => p.stop('Dashboard closing'))); process.exit(0); }
+process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown);
