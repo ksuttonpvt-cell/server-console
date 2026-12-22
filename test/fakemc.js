@@ -3,6 +3,7 @@
 const fs = require('fs'), path = require('path');
 const say = l => process.stdout.write(`[12:00:00] [Server thread/INFO] [minecraft/DedicatedServer]: ${l}\n`);
 const players = new Set(); let tps = 20;
+setInterval(() => {}, 1 << 30); // keep running when the console's pipe closes, like a real server
 say('Starting minecraft server version 1.21.1');
 setTimeout(() => say('Done (1.234s)! For help, type "help"'), 800);
 let buf = '';

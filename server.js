@@ -5,6 +5,7 @@ const path = require('path'), os = require('os'), crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const D = require('./lib/discord'), crash = require('./lib/crash'), health = require('./lib/health');
 const { Bot } = require('./lib/bot'), { Activity } = require('./lib/activity'), bcheck = require('./lib/backupcheck');
+const rcon = require('./lib/rcon'), { RunState, alive, looksLikeServer, killTree } = require('./lib/runstate');
 
 const WIN = process.platform === 'win32';
 const ROOT = __dirname;
@@ -14,6 +15,19 @@ const CFG_FILE = path.join(DATA, 'config.json');
 fs.mkdirSync(path.join(DATA, 'backups'), { recursive: true });
 fs.mkdirSync(path.join(DATA, 'uploads'), { recursive: true });
 fs.mkdirSync(path.join(ROOT, 'servers'), { recursive: true });
+
+// ---------- crashes of the console itself ----------
+// "Start Server Console.bat" starts it again with --restarted after a crash.
+const RESTARTED = process.argv.includes('--restarted');
+const CRASH_LOG = path.join(DATA, 'console-crash.log');
+function noteCrash(kind, err) {
+  const txt = `[${new Date().toISOString()}] ${kind}: ${(err && err.stack) || err}\n`;
+  try { fs.appendFileSync(CRASH_LOG, txt); if (fs.statSync(CRASH_LOG).size > 200000) { const t = fs.readFileSync(CRASH_LOG, 'utf8'); fs.writeFileSync(CRASH_LOG, t.slice(-100000)); } } catch {}
+  console.error(txt);
+}
+process.on('uncaughtException', e => { noteCrash('Crash', e); process.exit(1); });
+process.on('unhandledRejection', e => noteCrash('Unhandled error (kept running)', e));
+const runState = new RunState(path.join(DATA, 'run-state.json'));
 
 // ---------- config ----------
 let cfg = { port: 8765, servers: [], discord: { webhook: '', events: { start: true, stop: true, crash: true, join: false, leave: false, backup: false } }, sessions: {} };
@@ -226,6 +240,7 @@ class Mc {
     this.info(`Starting (${plan.label})`);
     const child = spawn(plan.cmd, plan.args, { cwd: this.dir, shell: !!plan.shell, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     this.child = child; this.startedAt = Date.now(); this.readyAt = null; this.stopping = false; this.setState('starting');
+    runState.setChild(this.s.id, child.pid, { hint: plan.label });
     const onData = kind => { let buf = ''; return d => { buf += d.toString(); let i; while ((i = buf.indexOf('\n')) >= 0) { this.line(buf.slice(0, i).replace(/\r$/, ''), kind); buf = buf.slice(i + 1); } }; };
     child.stdout.on('data', onData('out')); child.stderr.on('data', onData('err'));
     child.stdin.on('error', () => {});
@@ -295,6 +310,7 @@ class Mc {
   }
   async restart(reason) { await this.stop(reason || 'Server restarting'); await sleep(1500); this.autoRestartBlocked = false; await this.start(); }
   exited(code) {
+    runState.clearChild(this.s.id);
     const since = this.startedAt || 0;
     const wasStopping = this.stopping; this.child = null; this.players.clear(); this.ram = this.cpu = this.tps = this.mspt = null; this.lagCount = 0; this.lagAlerted = false;
     const up = this.startedAt ? Math.round((Date.now() - this.startedAt) / 60000) : 0;
@@ -491,7 +507,51 @@ setTimeout(checkDisks, 20000); setInterval(checkDisks, 10 * 60000);
 
 for (const s of cfg.servers) procs.set(s.id, new Mc(s));
 // start servers marked "start when the dashboard opens" (only one per port can actually run)
-setTimeout(() => { for (const p of procs.values()) if (p.s.autoStart && !p.child) { p.info('Starting automatically because the dashboard just opened.'); p.start().catch(e => p.info(e.message)); } }, 3000);
+// After a crash of the console, a Minecraft server may still be running without it: the console
+// can't control that copy any more. Stop it (cleanly through RCON if that's on) and start it again.
+async function recoverServers() {
+  const back = [];
+  if (!runState.previousUnclean) return back;
+  for (const [id, c] of Object.entries(runState.previous.children || {})) {
+    const p = procs.get(id); if (!p || !(await looksLikeServer(c.pid, c.hint))) continue;
+    p.info('This server kept running while the console was down, so the console can\'t control it. Stopping that copy and starting it again.');
+    let clean = false; const r = rcon.fromProps(readProps(p.dir));
+    if (r) {
+      try { await rcon.command(r, 'stop', 20000); for (let i = 0; i < 120 && alive(c.pid); i++) await sleep(1000); clean = !alive(c.pid); }
+      catch (e) { p.info('Could not stop it through RCON: ' + e.message); }
+    }
+    if (alive(c.pid)) await killTree(c.pid);
+    p.info(clean ? 'Stopped it cleanly; the world was saved.' : 'Had to force it closed (turn on RCON in server.properties to avoid this), so the last few minutes may not be saved.');
+    back.push(p);
+  }
+  return back;
+}
+function lastConsoleError() {
+  try { const t = fs.readFileSync(CRASH_LOG, 'utf8').trim().split(/\n(?=\[\d{4}-)/).pop(); return t.split('\n').slice(0, 2).join(' ').replace(/^\[[^\]]+\]\s*/, '').slice(0, 300); } catch { return ''; }
+}
+(async () => {
+  let back = [];
+  try { back = await recoverServers(); } catch (e) { noteCrash('Recovery problem', e); }
+  const RESTARTS = path.join(DATA, 'restarts.json');
+  if (RESTARTED) {
+    let times = []; try { times = JSON.parse(fs.readFileSync(RESTARTS, 'utf8')); } catch {}
+    times = times.filter(t => Date.now() - t < 10 * 60000); times.push(Date.now()); fs.writeFileSync(RESTARTS, JSON.stringify(times));
+    const err = lastConsoleError(), url = cfg.discord.webhook || cfg.discord.statusWebhook;
+    if (times.length >= 4) {
+      console.log('\n  The Server Console crashed 4 times in 10 minutes, so it stopped restarting itself.\n  Last error: ' + err + '\n');
+      if (url) await D.post(url, { username: 'Server Console', embeds: [D.alertEmbed('crash', 'Server Console keeps crashing', `It crashed 4 times in 10 minutes, so it stopped restarting itself. Your servers are **off** until someone starts it again.${err ? `\n**Last error:** ${err}` : ''}\nSee data\\console-crash.log on the PC.`)] }).catch(() => {});
+      runState.markClean(); process.exit(3);
+    }
+    activity.add({ who: 'Server Console', action: 'restarted itself after a crash', detail: err || undefined });
+    discord('crash', null, `The Server Console crashed and started itself again.${back.length ? `\nServers restarted: ${back.map(p => p.s.name).join(', ')}` : ''}${err ? `\n**Error:** ${err}` : ''}`, 'Server Console restarted after a crash');
+  } else { try { fs.unlinkSync(RESTARTS); } catch {} }
+  setTimeout(() => {
+    for (const p of procs.values()) if (!p.child && (back.includes(p) || p.s.autoStart)) {
+      p.info(back.includes(p) ? 'Starting again after the console restarted.' : 'Starting automatically because the console just opened.');
+      p.start().catch(e => p.info(e.message));
+    }
+  }, back.length ? 5000 : 3000);
+})();
 const srv = id => { const p = procs.get(id); if (!p) throw Object.assign(new Error('Server not found'), { code: 404 }); return p; };
 
 // ---------- Discord bot ----------
@@ -732,6 +792,7 @@ R('PUT', '/api/settings', async (req, res) => {
   if (b.newPassword) { if (!checkPw(b.oldPassword || '')) return json(res, 400, { error: 'Current password is wrong.' }); if (b.newPassword.length < 6) return json(res, 400, { error: 'Use at least 6 characters.' }); cfg.auth = hashPw(b.newPassword); cfg.sessions = {}; newSession(res); }
   save(); json(res, 200, { ok: true });
 });
+if (process.env.MCD_TEST_HOOKS === '1') R('POST', '/api/_test/crash', async (req, res) => { json(res, 200, { ok: true }); setTimeout(() => { throw new Error('Test crash'); }, 100); });
 R('GET', '/api/activity', async (req, res) => json(res, 200, { items: activity.recent(300) }));
 R('POST', '/api/discord-test', async (req, res) => { const { webhook } = await body(req); await D.post(webhook || cfg.discord.webhook || cfg.discord.statusWebhook, { username: 'Server Console', embeds: [D.alertEmbed('info', 'Test message', 'Your Server Console can post to this channel.')] }); json(res, 200, { ok: true }); });
 
@@ -782,5 +843,10 @@ server.listen(PORT, '0.0.0.0', () => {
   for (const list of Object.values(os.networkInterfaces())) for (const a of list || []) if (a.family === 'IPv4' && !a.internal) console.log(`  On your Wi-Fi/Tailscale: http://${a.address}:${PORT}`);
   console.log('\n  Keep this window open. Close it to stop the dashboard (it stops running servers too).\n');
 });
-async function shutdown() { console.log('Stopping servers...'); await Promise.all([...procs.values()].filter(p => p.child).map(p => p.stop('Dashboard closing'))); process.exit(0); }
+let shuttingDown = false;
+async function shutdown() {
+  if (shuttingDown) return; shuttingDown = true;
+  console.log('Stopping servers...'); await Promise.all([...procs.values()].filter(p => p.child).map(p => p.stop('Server Console closing')));
+  runState.markClean(); process.exit(0);
+}
 process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown);

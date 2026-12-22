@@ -22,6 +22,9 @@ controlled from a browser (PC or phone) and from Discord.
 ## Extras ✅
 - Backup checking: every backup is read back and checked for `level.dat` and the map;
   damaged backups are flagged in Discord and never push out a good one.
+- Self-restart: the console starts itself again after a crash, takes back servers that
+  kept running (stopping them through RCON when possible), and gives up after 4 crashes
+  in 10 minutes.
 
 ## Phase 3: one-click pack updates
 - Watch CurseForge and FTB for new pack versions; post "ATM10 8.9 is out" to Discord.

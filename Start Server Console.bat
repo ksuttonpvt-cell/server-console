@@ -11,5 +11,25 @@ if errorlevel 1 (
   exit /b
 )
 start "" http://localhost:8765
-node server.js
+set "RESTARTED="
+
+:RUN
+node server.js %RESTARTED%
+set CODE=%errorlevel%
+rem 0 = closed on purpose (Ctrl+C), 3 = crashed too often and gave up
+if "%CODE%"=="0" goto END
+if "%CODE%"=="3" goto GAVEUP
+echo.
+echo  The Server Console stopped unexpectedly - code %CODE%.
+echo  Starting it again in 10 seconds. Close this window to cancel.
+timeout /t 10 /nobreak >nul
+set "RESTARTED=--restarted"
+goto RUN
+
+:GAVEUP
+echo.
+echo  The Server Console crashed 4 times in 10 minutes, so it stopped restarting itself.
+echo  The error is in data\console-crash.log. Double-click this file to start it again.
+
+:END
 pause

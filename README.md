@@ -112,6 +112,18 @@ from the web page or from Discord.
 - **Don't** port-forward the console on your router.
 - Tip: in your phone's browser, use "Add to Home Screen" for an app icon.
 
+## If the Server Console itself crashes
+
+**Start Server Console.bat** starts it again by itself after 10 seconds:
+- A Minecraft server keeps running when the console crashes, but the console can't
+  control that copy any more. The restarted console stops it and starts it again under
+  its control. With **RCON turned on** in `server.properties` (`enable-rcon=true` and an
+  `rcon.password`), that stop saves the world properly; without RCON it has to be forced
+  closed, and the last few minutes may not be saved.
+- Discord gets a **Server Console restarted after a crash** alert with the error.
+- If it crashes **4 times in 10 minutes**, it stops trying, tells Discord, and leaves
+  the servers off. The error is in `data\console-crash.log`.
+
 ## Stopping
 
 - Click **Stop** in the console first, then close the window.
@@ -139,3 +151,5 @@ Discord (`test/mockdiscord.js`), no real Discord or Minecraft needed:
 - `node test/integration.js` — status message, alerts, crash explanations, health
 - `node test/bot.js` — slash commands, admin permissions, activity log
 - `node test/backupcheck.js` — good, incomplete and corrupt backups, alerts, pruning
+- `node test/selfrestart.js` — the console crashing and restarting, taking servers back, giving up
+- `node test/rcon.js` — the RCON client
