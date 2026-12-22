@@ -5,6 +5,12 @@ const say = l => process.stdout.write(`[12:00:00] [Server thread/INFO] [minecraf
 const players = new Set(); let tps = 20;
 setInterval(() => {}, 1 << 30); // keep running when the console's pipe closes, like a real server
 say('Starting minecraft server version 1.21.1');
+// a mod named crashme.jar makes the pretend server fail to start, like a broken update would
+if (fs.existsSync(path.join('mods', 'crashme.jar'))) {
+  fs.mkdirSync('crash-reports', { recursive: true });
+  fs.writeFileSync(path.join('crash-reports', `crash-${Date.now()}-fml.txt`), 'Description: Mod loading failures have occurred\nMod crashme requires neoforge 99.0 or above\n\tCurrently, neoforge is 21.1.268\n');
+  process.exit(1);
+}
 setTimeout(() => say('Done (1.234s)! For help, type "help"'), 800);
 let buf = '';
 process.stdin.on('data', d => {

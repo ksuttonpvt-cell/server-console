@@ -26,11 +26,16 @@ controlled from a browser (PC or phone) and from Discord.
   kept running (stopping them through RCON when possible), and gives up after 4 crashes
   in 10 minutes.
 
-## Phase 3: one-click pack updates
-- Watch CurseForge and FTB for new pack versions; post "ATM10 8.9 is out" to Discord.
-- Update assistant: backup, swap mods/config/kubejs/datapacks (old ones kept),
-  merge `local`, find leftover mods, update the MOTD, install NeoForge.
-- One-click rollback if the new version won't start.
+## Phase 3: one-click pack updates ✅
+- Watch CurseForge (no key needed) and FTB for new pack versions; Discord alert and `/updates`.
+- Update assistant: preview first, then backup (checked), swap mods/config/kubejs/datapacks
+  (old ones kept), merge `local`, keep your own mods, update the MOTD, install NeoForge.
+- Automatic download of CurseForge server files with an optional API key.
+- One-click rollback, optionally with the world from just before the update.
+
+## Phase 3b: FTB updates
+- Update FTB packs (FTB Evolution 2) from the console too, using the FTB API's file list
+  instead of running FTB's installer by hand.
 
 ## Phase 4: polish and any server
 - Fabric, Forge, NeoForge and vanilla.

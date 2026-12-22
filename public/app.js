@@ -55,7 +55,7 @@ function renderAuth(first) {
 }
 
 // ---------------- shell ----------------
-const TABS = [['overview', 'Overview'], ['console', 'Console'], ['players', 'Players'], ['backups', 'Backups'], ['health', 'Health & problems'], ['files', 'Files'], ['settings', 'Server settings']];
+const TABS = [['overview', 'Overview'], ['console', 'Console'], ['players', 'Players'], ['backups', 'Backups'], ['updates', 'Updates'], ['health', 'Health & problems'], ['files', 'Files'], ['settings', 'Server settings']];
 function topBar() {
   return `<div class="top"><div class="logo"><i></i>Server Console</div>
     ${S.servers.length ? `<label class="sr" style="display:contents"><select id="pick" aria-label="Choose server">${S.servers.map(s => `<option value="${esc(s.id)}" ${s.id === S.cur ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>` : ''}
@@ -116,7 +116,7 @@ function refresh(full) {
 }
 function renderTab() {
   const m = $('#main'); if (!m) return;
-  ({ overview: tabOverview, console: tabConsole, players: tabPlayers, backups: tabBackups, health: tabHealth, files: tabFiles, settings: tabSettings })[S.tab || 'overview'](m);
+  ({ overview: tabOverview, console: tabConsole, players: tabPlayers, backups: tabBackups, updates: tabUpdates, health: tabHealth, files: tabFiles, settings: tabSettings })[S.tab || 'overview'](m);
   controls();
 }
 
@@ -281,6 +281,83 @@ const loadBackups = tryIt(async () => {
   $$('[data-del]').forEach(b => b.onclick = tryIt(async () => { if (!await confirmDlg('Delete this backup?', 'This cannot be undone.', 'Delete', 'stop')) return; await api('DELETE', `/api/servers/${S.cur}/backups?file=${encodeURIComponent(b.dataset.del)}`); loadBackups(); }));
 });
 
+// ---------------- pack updates ----------------
+const UPD_BUSY = ['preparing', 'downloading', 'applying', 'starting', 'rollingback'];
+let updTimer = null;
+async function tabUpdates(m) {
+  clearTimeout(updTimer);
+  const v = await api('GET', `/api/servers/${S.cur}/updates`); if (S.tab !== 'updates' || !$('#main')) return;
+  renderUpdates(m, v);
+  if (UPD_BUSY.includes(v.upd.phase)) updTimer = setTimeout(() => S.tab === 'updates' && tabUpdates(m), 2000);
+}
+function renderUpdates(m, v) {
+  const L = v.latest || {}, u = v.upd, pk = v.pack || {}, busy = UPD_BUSY.includes(u.phase), plan = u.plan;
+  const src = `<form class="card stack" id="packf"><h2>This pack</h2><div class="grid">
+      <label>Where it comes from<select id="psrc">${[['', 'Not set (no update checks)'], ['curseforge', 'CurseForge'], ['ftb', 'FTB (Feed the Beast)']].map(([k, n]) => `<option value="${k}" ${pk.source === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+      <label>Pack<input id="pproj" value="${esc(pk.project || '')}" placeholder="all-the-mods-10"><span class="hint">CurseForge: the name in the pack's web address (all-the-mods-10) or its project number. FTB: the pack number (FTB Evolution 2 is 135).</span></label>
+      <label>Installed version<input id="pinst" value="${esc(pk.installed || '')}" placeholder="${esc(v.installed || 'read from the MOTD')}"><span class="hint">Leave blank to read it from the MOTD, e.g. "All The Mods 10 - 8.8".</span></label></div>
+      <div class="row"><button class="go">Save</button><button type="button" class="ghost" id="ucheck" ${pk.source ? '' : 'disabled'}>Check for updates now</button></div></form>`;
+  const status = pk.source ? `<div class="card"><h2>Version</h2><div class="list">
+      <div><span class="grow"><b>On this server</b></span><b>${esc(v.installed || 'unknown')}</b></div>
+      <div><span class="grow"><b>Newest</b>${L.checkedAt ? `<div class="mute" style="font-size:13px">Checked ${esc(fmtDate(L.checkedAt))}</div>` : ''}</span>${L.version ? `<b class="${L.newer ? 'warnc' : 'ok'}">${esc(L.version)}${L.newer ? ' · new!' : ' ✓'}</b>` : '<span class="mute">not checked yet</span>'}</div></div>
+      ${L.error ? `<p class="badc" style="margin-top:8px">${esc(L.error)}</p>` : ''}${L.page ? `<p style="margin-top:8px"><a href="${esc(L.page)}" target="_blank" rel="noopener">Open the pack's page</a></p>` : ''}</div>` : '';
+  let main = '';
+  if (busy || (u.log.length && ['failed', 'done', 'rolledback'].includes(u.phase))) {
+    const title = { preparing: 'Preparing the update…', downloading: 'Downloading…', applying: 'Updating…', starting: 'Starting on the new version…', rollingback: 'Rolling back…', done: '✅ Update finished', failed: '⚠️ Update problem', rolledback: '↩️ Rolled back' }[u.phase];
+    const pr = u.progress && u.phase === 'downloading' && u.progress.total ? `<div class="progress" style="margin:8px 0"><i style="width:${(u.progress.got / u.progress.total * 100).toFixed(0)}%"></i></div><p class="mute">${fmtB(u.progress.got)} of ${fmtB(u.progress.total)}</p>` : '';
+    main += `<div class="card stack"><h2>${title}</h2>${pr}${u.error ? `<p class="badc"><b>${esc(u.error)}</b></p>` : ''}
+      <div class="term small"><div class="out">${u.log.map(e => `<div class="info">${esc(fmtTime(e.t))}  ${esc(e.msg)}</div>`).join('')}</div></div>
+      ${['failed', 'done'].includes(u.phase) && v.history.some(h => h.state === 'applied') ? `<div class="row"><label class="chk"><input type="checkbox" id="rbworld" ${u.phase === 'failed' ? 'checked' : ''}>Also put the world back to how it was before the update</label><button class="${u.phase === 'failed' ? 'yel' : 'ghost'}" id="rb">Roll back to ${esc(u.from || 'the old version')}</button></div>` : ''}</div>`;
+  }
+  if (u.phase === 'ready' && plan) {
+    const mods = plan.mods, nf = plan.neoforge || {};
+    main += `<form class="card stack" id="applyf"><h2>Ready: ${esc(v.installed || '?')} → ${esc(plan.version || 'new version')}</h2>
+      <p class="mute">From <code>${esc(plan.zip)}</code>. Nothing on the server has changed yet.</p>
+      <div class="list">
+        <div><span class="grow">Folders replaced (the old ones are kept for rollback)</span><b>${esc(plan.replace.join(', ') || '–')}</b></div>
+        ${plan.merge.length ? `<div><span class="grow">Merged (your own files kept)</span><b>${esc(plan.merge.join(', '))}</b></div>` : ''}
+        <div><span class="grow">Your settings kept</span><b>server.properties, user_jvm_args.txt, whitelist, ops</b></div>
+        <div><span class="grow">Mods</span><b>${mods.added.length} new · ${mods.updated.length} updated · ${mods.unchanged} unchanged</b></div>
+        ${nf.to && nf.to !== nf.from ? `<div><span class="grow">NeoForge</span><b>${esc(nf.from || '?')} → ${esc(nf.to)} (installed on the first start)</b></div>` : ''}
+        <div><span class="grow">MOTD version</span><b>${esc(plan.version || 'unchanged')}</b></div></div>
+      ${mods.leftovers.length ? `<div><h3>Mods that aren't in the new pack</h3><p class="mute" style="font-size:14px">These will be removed. Tick the ones <b>you added yourself</b> (for example Chunky) to keep them. Your choice is remembered next time.</p>
+        <div class="list">${mods.leftovers.map(l => `<div><label class="chk"><input type="checkbox" data-keep="${esc(l.file)}" ${l.keep ? 'checked' : ''}><span class="mono" style="font-size:14px">${esc(l.file)}</span></label></div>`).join('')}</div></div>` : ''}
+      <details><summary style="cursor:pointer;font-weight:600;min-height:32px">Mod details</summary><div class="mono" style="font-size:13px;margin-top:8px;overflow-wrap:anywhere">${mods.added.map(f => `<div class="ok">+ ${esc(f)}</div>`).join('')}${mods.updated.map(x => `<div>~ ${esc(x.from)} → ${esc(x.to)}</div>`).join('')}</div></details>
+      <p><b>When you click Update now:</b> ${v.running ? 'players get a warning and the server stops, then ' : ''}the world is backed up and checked, the new pack is swapped in, and the server starts on the new version. If it doesn't start, you can roll back with one click.</p>
+      <div class="row"><button class="go">Update now</button><button type="button" class="ghost" id="ucancel">Cancel</button></div></form>`;
+  }
+  if (!busy && u.phase !== 'ready') {
+    const ftb = pk.source === 'ftb';
+    main += `<div class="card stack"><h2>${L.newer ? `Update to ${esc(L.version)}` : 'Update from server files'}</h2>
+      ${ftb ? `<p>FTB packs are updated with FTB's server installer, which the console can't run for you yet. Download the installer for the new version from the <a href="${esc(L.page || 'https://www.feed-the-beast.com')}" target="_blank" rel="noopener">pack's page</a> and run it in this server's folder while the server is stopped.</p>` : ''}
+      ${!ftb && L.newer && L.canDownload ? `<div><button class="go" id="udl">Download and prepare ${esc(L.version)}</button></div><p class="mute" style="font-size:13px">Downloads the server files from CurseForge, then shows what will change. Nothing changes until you confirm.</p>` : ''}
+      ${!ftb ? `${L.newer && !L.canDownload ? `<ol style="margin:0;padding-left:20px;line-height:1.7"><li>Download the <b>server files</b> for ${esc(L.version)} from <a href="${esc(L.page)}" target="_blank" rel="noopener">CurseForge</a>: open <b>Additional Files</b> and download the one called <b>ServerFiles-${esc(L.version)}.zip</b>.</li><li>Choose it below. The console shows what will change before anything happens.</li></ol>${!v.hasCfKey ? '<p class="mute" style="font-size:13px">Tip: add a free CurseForge API key in Dashboard settings and the console downloads them for you.</p>' : ''}` : `<p class="mute">Have a server files zip (for example <code>ServerFiles-8.9.zip</code>)? Choose it to see what would change.</p>`}
+        <div class="row"><button type="button" id="upick">Choose the zip on this PC…</button><label class="btn" style="cursor:pointer">Upload a zip<input type="file" id="uup" accept=".zip" hidden></label></div><div class="progress" hidden id="uprog"><i></i></div>` : ''}</div>`;
+  }
+  const hist = v.history.filter(h => h.state !== 'prepared');
+  const histHtml = hist.length ? `<div class="card"><h2>Past updates</h2><div class="list">${hist.map(h => `<div><span class="grow"><b>${esc(h.version || h.zip)}</b><div class="mute" style="font-size:13px">${esc(fmtDate(h.at || h.createdAt))} · ${esc(h.state)}</div></span></div>`).join('')}</div><p class="mute" style="font-size:13px;margin-top:8px">Rollback data is kept for the last 2 updates, in the <code>.console-update</code> folder.</p></div>` : '';
+  m.innerHTML = `<div class="two"><div class="stack">${main || '<div class="card"><p class="empty">Nothing to update right now.</p></div>'}</div><div class="stack">${status}${src}${histHtml}</div></div>`;
+
+  $('#packf').onsubmit = tryIt(async e => { e.preventDefault(); const r = await api('PUT', `/api/servers/${S.cur}/pack`, { source: $('#psrc').value, project: $('#pproj').value, installed: $('#pinst').value }); toast('Saved'); renderUpdates(m, r); });
+  $('#ucheck') && ($('#ucheck').onclick = tryIt(async () => { $('#ucheck').disabled = true; const r = await api('POST', `/api/servers/${S.cur}/updates/check`); toast(r.latest && r.latest.newer ? `${r.latest.version} is out!` : 'Up to date'); renderUpdates(m, r); }));
+  $('#udl') && ($('#udl').onclick = tryIt(async () => { await api('POST', `/api/servers/${S.cur}/updates/download`); tabUpdates(m); }));
+  $('#upick') && ($('#upick').onclick = () => browse(true, tryIt(async zip => { toast('Unpacking and comparing… this can take a minute.'); const r = await api('POST', `/api/servers/${S.cur}/updates/prepare`, { zip }); renderUpdates(m, r); })));
+  $('#uup') && ($('#uup').onchange = e => { const f = e.target.files[0]; if (!f) return; const xhr = new XMLHttpRequest(); $('#uprog').hidden = false;
+    xhr.upload.onprogress = ev => { if (ev.lengthComputable) $('#uprog i').style.width = (ev.loaded / ev.total * 100) + '%'; };
+    xhr.upload.onload = () => toast('Unpacking and comparing… this can take a minute.');
+    xhr.onload = () => { let j = {}; try { j = JSON.parse(xhr.responseText); } catch {} if (xhr.status === 200) renderUpdates(m, j); else toast(j.error || 'Upload failed', true); };
+    xhr.onerror = () => toast('Upload failed', true); xhr.open('POST', `/api/servers/${S.cur}/updates/upload?name=${encodeURIComponent(f.name)}`); xhr.send(f); });
+  $('#ucancel') && ($('#ucancel').onclick = tryIt(async () => { const r = await api('POST', `/api/servers/${S.cur}/updates/cancel`); renderUpdates(m, r); }));
+  $('#applyf') && ($('#applyf').onsubmit = tryIt(async e => { e.preventDefault();
+    const keepMods = $$('[data-keep]').filter(c => c.checked).map(c => c.dataset.keep);
+    if (!await confirmDlg(`Update to ${plan.version || 'the new version'}?`, `${v.running ? 'Players get a warning and the server stops. ' : ''}The world is backed up first, then the new pack goes in and the server starts. You can roll back if it doesn't work.`, 'Update now', 'go')) return;
+    await api('POST', `/api/servers/${S.cur}/updates/apply`, { keepMods }); tabUpdates(m); }));
+  $('#rb') && ($('#rb').onclick = tryIt(async () => {
+    const world = $('#rbworld').checked;
+    if (!await confirmDlg(`Roll back to ${u.from || 'the old version'}?`, `The old mods, configs and scripts go back in${world ? ' and the world is restored from the backup made just before the update (anything built since is lost)' : '; the world stays as it is'}. Then the server starts again.`, 'Roll back', 'yel')) return;
+    await api('POST', `/api/servers/${S.cur}/updates/rollback`, { restoreWorld: world }); tabUpdates(m); }));
+}
+
 // ---------------- health & problems ----------------
 async function tabHealth(m) {
   m.innerHTML = '<p class="empty">Checking…</p>';
@@ -376,7 +453,7 @@ async function tabSettings(m) {
 }
 
 // ---------------- global settings ----------------
-const EVENTS = [['start', 'Server came online'], ['stop', 'Server stopped'], ['crash', 'Server crashed (with the reason)'], ['join', 'Player joined'], ['leave', 'Player left'], ['backup', 'Backup finished'], ['daily', 'Daily restart started'], ['lag', 'Server is lagging'], ['disk', 'Disk space is low']];
+const EVENTS = [['start', 'Server came online'], ['stop', 'Server stopped'], ['crash', 'Server crashed (with the reason)'], ['join', 'Player joined'], ['leave', 'Player left'], ['backup', 'Backup finished'], ['daily', 'Daily restart started'], ['lag', 'Server is lagging'], ['disk', 'Disk space is low'], ['update', 'New pack version / update done']];
 async function renderGlobal() {
   if (S.es) { S.es.close(); S.es = null; }
   const j = await api('GET', '/api/settings'), ts = j.nets.find(n => n.tailscale), lan = j.nets.filter(n => !n.tailscale);
@@ -396,6 +473,11 @@ async function renderGlobal() {
     <label>Warn me when free disk space drops below (GB)<input id="minfree" type="number" min="1" value="${esc(j.health?.minFreeGB ?? 20)}"></label>
     <div class="grid">${EVENTS.map(([k, n]) => `<label class="chk"><input type="checkbox" data-ev="${k}" ${j.discord.events?.[k] ? 'checked' : ''}>${n}</label>`).join('')}</div>
     <div class="row"><button class="go">Save</button><button type="button" id="wtest">Send test message</button></div></form>
+  <form class="card stack" id="cff"><h2>CurseForge downloads (optional)</h2>
+    <p class="mute">With a free CurseForge API key the console downloads new server files by itself. Without one, you download the zip and choose it on the Updates tab.</p>
+    <p>${j.hasCfKey ? '<b class="ok">Key saved ✓</b>' : '<b>No key saved</b>'}</p>
+    <label>CurseForge API key<input id="cfk" type="password" autocomplete="off" placeholder="${j.hasCfKey ? 'Saved. Paste a new one only to replace it.' : 'Paste your key'}"><span class="hint">Get one at <a href="https://console.curseforge.com" target="_blank" rel="noopener">console.curseforge.com</a> → sign in → API keys. Kept on this PC only.</span></label>
+    <div class="row"><button class="go">Save key</button>${j.hasCfKey ? '<button type="button" class="ghost" id="cfrm">Remove key</button>' : ''}</div></form>
   <form class="card stack" id="botf"><h2>Discord bot (commands)</h2>
     <p class="mute">Adds <code>/status</code>, <code>/players</code>, <code>/start</code>, <code>/stop</code>, <code>/restart</code>, <code>/backup</code> and <code>/say</code> to your Discord server. Status and players work for everyone; the rest only for admins.</p>
     <p><b>${{ online: '🟢 Online', connecting: '🟡 Connecting…', error: '🔴 Needs attention', off: '⚪ Off' }[j.bot.state] || j.bot.state}</b>${j.bot.user ? ` as <b>${esc(j.bot.user)}</b>` : ''}${j.bot.state === 'online' ? ` · in ${j.bot.guilds} Discord server${j.bot.guilds === 1 ? '' : 's'}` : ''}</p>
@@ -418,6 +500,8 @@ async function renderGlobal() {
   $('#dset').onsubmit = tryIt(async e => { e.preventDefault(); const events = {}; $$('[data-ev]').forEach(c => events[c.dataset.ev] = c.checked);
     await api('PUT', '/api/settings', { discord: { webhook: $('#wh').value, statusWebhook: $('#swh').value, address: $('#addr').value, liveStatus: $('#live').checked, events }, health: { minFreeGB: +$('#minfree').value } }); toast('Discord settings saved'); });
   $('#wtest').onclick = tryIt(async () => { const w = $('#wh').value || $('#swh').value; if (!w) throw new Error('Paste a webhook URL first.'); await api('POST', '/api/discord-test', { webhook: w }); toast('Test message sent. Check your Discord channel.'); });
+  $('#cff').onsubmit = tryIt(async e => { e.preventDefault(); if (!$('#cfk').value.trim()) throw new Error('Paste the key first.'); await api('PUT', '/api/settings', { curseforgeKey: $('#cfk').value }); toast('CurseForge key saved'); renderGlobal(); });
+  $('#cfrm') && ($('#cfrm').onclick = tryIt(async () => { await api('PUT', '/api/settings', { removeCfKey: true }); toast('Key removed'); renderGlobal(); }));
   $('#botf').onsubmit = tryIt(async e => { e.preventDefault(); await api('PUT', '/api/settings', { bot: { token: $('#btok').value, adminRoleId: $('#brole').value } }); toast('Bot settings saved'); setTimeout(() => $('#botf') && renderGlobal(), 3000); });
   $('#brm') && ($('#brm').onclick = tryIt(async () => { if (!await confirmDlg('Remove the Discord bot?', 'The bot goes offline and its token is deleted from this PC. You can add it again later.', 'Remove bot', 'stop')) return; await api('PUT', '/api/settings', { bot: { remove: true } }); toast('Bot removed'); renderGlobal(); }));
   const loadAct = tryIt(async () => { const a = await api('GET', '/api/activity'), o = $('#actl'); if (!o) return;

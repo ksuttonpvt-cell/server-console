@@ -61,6 +61,33 @@ and from now on start and stop servers from the console.
 - **Right Java automatically** and **NeoForge installed automatically** after a pack update.
 - **Add server:** add another server folder, or import a server pack zip.
 
+## Pack updates (Updates tab)
+
+The console checks for new versions of your modpack every 6 hours and tells Discord
+("New version: ATM10 8.9"). It guesses the pack from the server's name; check it under
+**Updates → This pack** (CurseForge `all-the-mods-10`, or FTB pack `135` for FTB Evolution 2).
+
+To update a CurseForge pack like All the Mods 10:
+1. **Get the server files.** With a free CurseForge API key (Dashboard settings), click
+   **Download and prepare**. Without one, download `ServerFiles-x.y.zip` from the pack's
+   CurseForge page (Additional Files) and **choose** or **upload** it on the Updates tab.
+2. **Check the preview.** Nothing has changed yet. It shows which folders are replaced,
+   new / updated / removed mods, and the NeoForge change. Tick any mods **you added
+   yourself** (like Chunky) to keep them; the console remembers your choice.
+3. **Click Update now.** The console warns players and stops the server, makes a
+   **checked backup**, swaps in `mods`, `config`, `kubejs`, `datapacks` and the rest,
+   merges `local`, copies the new `startserver.bat`, updates the version in the MOTD, and
+   starts the server (installing the new NeoForge on the way). Your `server.properties`,
+   memory settings, whitelist, ops and world are never replaced.
+4. **If it doesn't start,** Discord says why, and **Roll back** puts the old pack back,
+   optionally with the world from just before the update.
+
+The old pack is kept in the server's `.console-update` folder for the last 2 updates.
+Discord: `/updates` tells anyone whether a new version is out.
+
+FTB packs (FTB Evolution 2) get the version checks and alerts; updating them still means
+running FTB's server installer for the new version in the server folder.
+
 ## Discord
 
 Set up under **Dashboard settings → Discord**, using webhooks (Discord: Edit Channel →
@@ -82,6 +109,7 @@ Add a bot under **Dashboard settings → Discord bot** to use slash commands in 
 |---|---|---|
 | `/status` | everyone | The live status card for each server |
 | `/players` | everyone | Who's online |
+| `/updates` | everyone | Is a new modpack version out? |
 | `/start`, `/stop`, `/restart` | admins | Start, stop (world saved first) or restart a server |
 | `/backup` | admins | Back up the world now |
 | `/say` | admins | Send a message to everyone in the game |
@@ -144,7 +172,8 @@ from the web page or from Discord.
 No packages: `node server.js` runs it. `lib/discord.js` (webhooks and messages),
 `lib/bot.js` (Discord bot over Node's built-in WebSocket), `lib/crash.js` (crash
 explanations), `lib/health.js` (disk, Java, playit), `lib/activity.js` (activity log),
-`lib/backupcheck.js` (checks each backup).
+`lib/backupcheck.js` (checks each backup), `lib/packs.js` (new versions, downloads),
+`lib/updater.js` (applying and rolling back pack updates), `lib/rcon.js`, `lib/runstate.js`.
 
 Tests run the console against a pretend Minecraft server (`test/fakemc.js`) and a pretend
 Discord (`test/mockdiscord.js`), no real Discord or Minecraft needed:
@@ -153,3 +182,4 @@ Discord (`test/mockdiscord.js`), no real Discord or Minecraft needed:
 - `node test/backupcheck.js` — good, incomplete and corrupt backups, alerts, pruning
 - `node test/selfrestart.js` — the console crashing and restarting, taking servers back, giving up
 - `node test/rcon.js` — the RCON client
+- `node test/updates.js` — version checks, update preview, applying, a failed update, rollback

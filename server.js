@@ -6,6 +6,7 @@ const { spawn, execFile } = require('child_process');
 const D = require('./lib/discord'), crash = require('./lib/crash'), health = require('./lib/health');
 const { Bot } = require('./lib/bot'), { Activity } = require('./lib/activity'), bcheck = require('./lib/backupcheck');
 const rcon = require('./lib/rcon'), { RunState, alive, looksLikeServer, killTree } = require('./lib/runstate');
+const packs = require('./lib/packs'), updater = require('./lib/updater');
 
 const WIN = process.platform === 'win32';
 const ROOT = __dirname;
@@ -33,12 +34,13 @@ const runState = new RunState(path.join(DATA, 'run-state.json'));
 let cfg = { port: 8765, servers: [], discord: { webhook: '', events: { start: true, stop: true, crash: true, join: false, leave: false, backup: false } }, sessions: {} };
 try { cfg = Object.assign(cfg, JSON.parse(fs.readFileSync(CFG_FILE, 'utf8'))); } catch {}
 // settings added over time: fill in defaults without touching what's already set
-const EVENT_KEYS = ['start', 'stop', 'crash', 'join', 'leave', 'backup', 'daily', 'lag', 'disk'];
-const EVENT_DEFAULTS = { start: true, stop: true, crash: true, join: true, leave: true, backup: true, daily: true, lag: true, disk: true };
+const EVENT_KEYS = ['start', 'stop', 'crash', 'join', 'leave', 'backup', 'daily', 'lag', 'disk', 'update'];
+const EVENT_DEFAULTS = { start: true, stop: true, crash: true, join: true, leave: true, backup: true, daily: true, lag: true, disk: true, update: true };
 cfg.discord = { webhook: '', statusWebhook: '', address: '', liveStatus: true, ...(cfg.discord || {}) };
 cfg.discord.events = { ...EVENT_DEFAULTS, ...(cfg.discord.events || {}) };
 cfg.health = { minFreeGB: 20, ...(cfg.health || {}) };
 cfg.bot = { token: '', adminRoleId: '', ...(cfg.bot || {}) };
+cfg.curseforgeKey = cfg.curseforgeKey || '';
 let saveT = null;
 function save() { clearTimeout(saveT); saveT = setTimeout(() => fs.writeFile(CFG_FILE, JSON.stringify(cfg, null, 2), () => {}), 200); }
 const PORT = Number(process.env.PORT) || cfg.port || 8765;
@@ -142,7 +144,7 @@ function writeRam(dir, gb) {
 }
 
 // ---------- Discord ----------
-const ALERT_TITLE = { start: 'Server is UP', stop: 'Server stopped', crash: 'Server crashed', join: 'joined', leave: 'left', backup: 'Backup saved', daily: 'Daily restart', lag: 'Server is lagging', disk: 'Disk space is low' };
+const ALERT_TITLE = { start: 'Server is UP', stop: 'Server stopped', crash: 'Server crashed', join: 'joined', leave: 'left', backup: 'Backup saved', daily: 'Daily restart', lag: 'Server is lagging', disk: 'Disk space is low', update: 'Pack update' };
 // Posts an alert to the alerts webhook (or the status one if that's all there is).
 function discord(kind, server, text, title) {
   const d = cfg.discord, url = d.webhook || d.statusWebhook; if (!url || (kind !== 'backupbad' && !d.events?.[kind])) return;
@@ -163,6 +165,8 @@ class Mc {
     this.pollT = setInterval(() => this.poll(), 20000);
     this.busy = null; this.lastBackup = Date.now(); this.warned = {};
     this.restarting = false; this.lastCrash = null; this.mcVersion = null; this.downSince = Date.now();
+    this.upd = { phase: 'idle', log: [], plan: null, error: null }; this.latestInfo = null; this.updating = false;
+    if (!s.pack) { s.pack = { ...packs.guess(s.name, readProps(s.dir).motd), keepMods: [] }; save(); }
     this.lagCount = 0; this.lagAlerted = false; this.statusSentAt = 0; this.statusBusy = false; this.statusAgain = false;
     // reuse the live status message ServerCheck.ps1 already posted, if it is in this server folder
     if (!s.discordStatusId) try {
@@ -326,7 +330,8 @@ class Mc {
     const top = why && why.items.find(i => i.kind !== 'collateral');
     discord('crash', this.s, (top ? `**Why:** ${top.title}\n**Fix:** ${top.fix}` : `Exit code ${code}. No known cause found; check the crash-reports folder.`) + (this.s.autoRestart ? '\nTrying to restart automatically.' : ''));
     this.crashes = this.crashes.filter(t => Date.now() - t < 10 * 60000); this.crashes.push(Date.now());
-    if (this.s.autoRestart && this.crashes.length <= 3) { this.info('Auto-restart in 10 seconds.'); setTimeout(() => { if (!this.child && this.state === 'crashed') this.start(); }, 10000); }
+    if (this.updating) this.info('Not restarting automatically: this happened during an update.');
+    else if (this.s.autoRestart && this.crashes.length <= 3) { this.info('Auto-restart in 10 seconds.'); setTimeout(() => { if (!this.child && this.state === 'crashed') this.start(); }, 10000); }
     else if (this.s.autoRestart) this.info('Crashed 3 times in 10 minutes, so auto-restart is paused.');
   }
 
@@ -373,6 +378,83 @@ class Mc {
     }
   }
 
+  // ---------- pack updates ----------
+  installedVersion() { return (this.s.pack && this.s.pack.installed) || D.packVersion(readProps(this.dir).motd); }
+  updLog(msg) { this.upd.log.push({ t: Date.now(), msg }); if (this.upd.log.length > 300) this.upd.log.shift(); this.info('Update: ' + msg); this.send({ type: 'status', status: this.status() }); }
+  updBusy() { return ['preparing', 'downloading', 'applying', 'starting', 'rollingback'].includes(this.upd.phase); }
+  async prepareUpdate(zip, version) {
+    if (this.updBusy()) throw new Error('An update is already in progress.');
+    this.upd = { phase: 'preparing', log: [], plan: null, error: null };
+    this.updLog(`Unpacking ${path.basename(zip)} and comparing it with the server...`);
+    try {
+      const plan = await updater.prepare(this.dir, zip, { keepMods: (this.s.pack && this.s.pack.keepMods) || [], worldName: this.worldName() });
+      if (version) plan.version = version;
+      this.upd.plan = plan; this.upd.phase = 'ready'; updater.cleanup(this.dir, 2, plan.id);
+      this.updLog(`Ready: ${plan.mods.added.length} mods added, ${plan.mods.updated.length} updated, ${plan.mods.leftovers.length} not in the new pack.`);
+      return plan;
+    } catch (e) { this.upd.phase = 'idle'; this.upd.error = e.message; this.updLog('⚠️ ' + e.message); throw e; }
+  }
+  async downloadUpdate() {
+    const info = this.latestInfo; if (!info || !info.canDownload) throw new Error('No downloadable update. Check for updates first (automatic downloads need a CurseForge API key).');
+    if (this.updBusy()) throw new Error('An update is already in progress.');
+    this.upd = { phase: 'downloading', log: [], plan: null, error: null };
+    const dir = path.join(this.dir, '.console-update', 'downloads'); fs.mkdirSync(dir, { recursive: true });
+    try {
+      this.updLog(`Downloading the server files for ${info.version}...`);
+      const r = await packs.downloadServerFiles(info, cfg.curseforgeKey, path.join(dir, `server-files-${info.version}.zip`),
+        (got, total) => { this.upd.progress = { got, total }; this.send({ type: 'status', status: this.status() }); });
+      this.upd.phase = 'idle'; await this.prepareUpdate(r.file, info.version);
+    } catch (e) { this.upd.phase = 'idle'; this.upd.error = e.message; this.updLog('⚠️ ' + e.message); throw e; }
+  }
+  waitStarted(ms) {
+    return new Promise(res => { const end = Date.now() + ms, t = setInterval(() => {
+      if (this.state === 'running') { clearInterval(t); res(true); }
+      else if (this.state === 'crashed' || (this.state === 'stopped' && !this.child && this.busy !== 'install') || Date.now() > end) { clearInterval(t); res(false); }
+    }, 1000); });
+  }
+  async runUpdate({ keepMods = [], who = 'web page' } = {}) {
+    const plan = this.upd.plan; if (!plan || this.upd.phase !== 'ready') throw new Error('Prepare an update first.');
+    const from = this.installedVersion() || 'the old version', to = plan.version || 'the new version', name = this.s.packName || this.s.name;
+    Object.assign(this.upd, { phase: 'applying', from, to, error: null }); this.updating = true;
+    activity.add({ who, action: `update to ${to}`, server: this.s.name });
+    try {
+      if (this.child) { this.updLog('Stopping the server. Players get a warning.'); await this.stop(`Updating to ${name} ${to}. Back in a few minutes!`); }
+      this.updLog('Backing up the world first...');
+      this.upd.backup = await this.backup('update');
+      if (this.lastBackupCheck && this.lastBackupCheck.state === 'damaged') throw new Error('The backup made before the update is damaged, so nothing was changed. ' + this.lastBackupCheck.detail);
+      this.updLog('Swapping in the new pack. The old one is kept for rollback.');
+      const res = updater.apply(this.dir, plan.id, { keepMods, version: plan.version });
+      fs.writeFileSync(path.join(this.dir, '.console-update', plan.id, 'console.json'), JSON.stringify({ from, to, backup: this.upd.backup }));
+      this.s.pack = { ...(this.s.pack || {}), keepMods, installed: plan.version || (this.s.pack && this.s.pack.installed) }; save();
+      this.updLog(`Replaced: ${res.replaced.join(', ') || 'nothing'}.${res.merged.length ? ` Merged: ${res.merged.join(', ')}.` : ''}${res.keptMods.length ? ` Kept your mods: ${res.keptMods.join(', ')}.` : ''}`);
+      this.upd.phase = 'starting'; this.updLog('Starting on the new version. The first start takes longer than usual.');
+      await this.start();
+      if (await this.waitStarted(20 * 60000)) {
+        this.upd.phase = 'done'; this.updLog(`Updated to ${to}. ✓`);
+        discord('update', this.s, `Updated from ${from} to **${to}**. Players need ${name} ${to} to join.`, `Updated to ${to} - ${this.s.name}`);
+      } else {
+        const why = this.lastCrash && this.lastCrash.summary;
+        this.upd.phase = 'failed'; this.upd.error = `The server didn't start on ${to}.${why ? ' ' + why : ''}`; this.updLog('⚠️ ' + this.upd.error + ' You can roll back.');
+        discord('crash', this.s, `The server didn't start after updating to ${to}.${why ? `\n**Why:** ${why}` : ''}\nUse **Roll back** on the console's Updates tab to go back to ${from}.`, `Update to ${to} failed - ${this.s.name}`);
+      }
+    } catch (e) { this.upd.phase = 'failed'; this.upd.error = e.message; this.updLog('⚠️ ' + e.message); }
+    finally { this.updating = false; this.send({ type: 'status', status: this.status() }); }
+  }
+  async rollbackUpdate({ id = null, restoreWorld = true, who = 'web page' } = {}) {
+    if (this.updBusy()) throw new Error('An update is still in progress.');
+    const h = updater.history(this.dir).find(x => (id ? x.id === id : true) && x.state === 'applied'); if (!h) throw new Error('There is no update to roll back.');
+    let meta = {}; try { meta = JSON.parse(fs.readFileSync(path.join(this.dir, '.console-update', h.id, 'console.json'), 'utf8')); } catch {}
+    this.upd = { ...this.upd, phase: 'rollingback', error: null }; this.updating = true; activity.add({ who, action: `roll back update ${h.version || ''}`.trim(), server: this.s.name });
+    try {
+      if (this.child) { this.updLog('Stopping the server...'); await this.stop('Rolling back the update. Back in a few minutes!'); }
+      this.updLog('Putting the old pack back...'); updater.rollback(this.dir, h.id);
+      if (restoreWorld && meta.backup) { this.updLog(`Restoring the world from ${meta.backup} (made just before the update)...`); await this.restore(meta.backup); }
+      if (this.s.pack) { this.s.pack.installed = meta.from && /\d/.test(meta.from) ? meta.from : null; save(); }
+      this.upd.phase = 'rolledback'; this.updLog(`Rolled back to ${meta.from || 'the old version'}. Starting the server...`);
+      discord('update', this.s, `Rolled back to ${meta.from || 'the previous version'}${restoreWorld && meta.backup ? ', with the world from before the update' : ''}.`, `Update rolled back - ${this.s.name}`);
+    } catch (e) { this.upd.phase = 'failed'; this.upd.error = e.message; this.updLog('⚠️ ' + e.message); this.updating = false; throw e; }
+    this.updating = false; this.start().catch(e => this.info(e.message));
+  }
   // backups
   bdir() { const d = path.join(DATA, 'backups', this.s.id); fs.mkdirSync(d, { recursive: true }); return d; }
   worldName() { return readProps(this.dir)['level-name'] || 'world'; }
@@ -491,6 +573,20 @@ function sysStats() {
 }
 let sysNow = null; setInterval(() => { sysNow = sysStats(); }, 5000);
 
+// ---------- new pack versions ----------
+async function checkUpdates(p, announce = true) {
+  const pack = p.s.pack; if (!pack || !pack.source || !pack.project) return null;
+  const info = await packs.latest(pack, { cfKey: cfg.curseforgeKey }), inst = p.installedVersion();
+  p.latestInfo = { ...info, checkedAt: Date.now(), installed: inst, newer: !!(inst && info.version && packs.cmpVer(info.version, inst) > 0) };
+  if (announce && p.latestInfo.newer && pack.announced !== info.version) {
+    pack.announced = info.version; save();
+    discord('update', p.s, `**${info.name}** is out. This server is on ${inst}.\nUpdate it from the console's **Updates** tab. Players: wait until the server has updated before updating your pack.${info.page ? `\n${info.page}` : ''}`, `New version: ${p.s.packName || p.s.name} ${info.version}`);
+  }
+  return p.latestInfo;
+}
+async function checkAllUpdates() { for (const p of procs.values()) { try { await checkUpdates(p); } catch (e) { p.latestInfo = { ...(p.latestInfo || {}), error: e.message, checkedAt: Date.now() }; } } }
+setTimeout(checkAllUpdates, 60000); setInterval(checkAllUpdates, 6 * 3600000);
+
 // ---------- disk space watch ----------
 const diskWarned = {};
 function checkDisks() {
@@ -578,6 +674,7 @@ const botHandler = {
       { name: 'stop', description: 'Stop a server safely (admins only)', options: [srv(true)] },
       { name: 'restart', description: 'Restart a server (admins only)', options: [srv(true)] },
       { name: 'backup', description: 'Back up the world now (admins only)', options: [srv(true)] },
+      { name: 'updates', description: 'Is there a new version of the modpack?', options: [srv(false)] },
       { name: 'say', description: 'Send a message to everyone in the game (admins only)', options: [{ type: 3, name: 'message', description: 'What to say', required: true, max_length: 200 }, srv(true)] },
     ].map(c => ({ ...c, type: 1 }));
   },
@@ -587,6 +684,7 @@ const botHandler = {
   },
   async run(name, opts, who) {
     const via = `Discord (${who.name})`;
+    if (name === 'updates') return botHandler.updates(opts);
     if (name === 'status') return { embeds: pickServers(opts).slice(0, 10).map(p => D.statusEmbed(p.discordInfo())) };
     if (name === 'players') return { content: pickServers(opts).map(p => p.state !== 'running' ? `**${p.s.name}:** offline` : `**${p.s.name}:** ${p.players.size} online${p.players.size ? ' - ' + [...p.players].join(', ') : ''}`).join('\n') };
     const [p] = pickServers(opts, true), n = p.s.name;
@@ -617,6 +715,15 @@ const botHandler = {
       return { content: `💬 Sent to **${n}**: ${msg}` };
     }
     return { content: 'Unknown command.' };
+  },
+  async updates(opts) {
+    const lines = [];
+    for (const p of pickServers(opts)) {
+      if (!p.s.pack || !p.s.pack.source) { lines.push(`**${p.s.name}:** update checks aren't set up.`); continue; }
+      let i; try { i = await checkUpdates(p, false); } catch (e) { lines.push(`**${p.s.name}:** couldn't check (${e.message}).`); continue; }
+      lines.push(i.newer ? `🆕 **${p.s.name}:** ${i.version} is out (server is on ${i.installed}). An admin can update it from the console.` : `✅ **${p.s.name}:** up to date (${i.installed || i.version}).`);
+    }
+    return { content: lines.join('\n') };
   },
 };
 const STATE_WORD = { running: 'running', starting: 'starting', stopping: 'stopping' };
@@ -767,7 +874,7 @@ R('PUT', '/api/servers/(\\w+)/files', async (req, res, url, [id]) => {
 R('GET', '/api/settings', async (req, res) => {
   const nets = []; for (const [n, list] of Object.entries(os.networkInterfaces())) for (const a of list || []) if (a.family === 'IPv4' && !a.internal) nets.push({ name: n, ip: a.address, tailscale: /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(a.address) });
   json(res, 200, { discord: cfg.discord, health: cfg.health, eventKeys: EVENT_KEYS, port: PORT, nets, host: os.hostname(),
-    bot: { hasToken: !!cfg.bot.token, adminRoleId: cfg.bot.adminRoleId, ...(bot ? bot.info() : { state: 'off' }) } });
+    bot: { hasToken: !!cfg.bot.token, adminRoleId: cfg.bot.adminRoleId, ...(bot ? bot.info() : { state: 'off' }) }, hasCfKey: !!cfg.curseforgeKey });
 });
 R('PUT', '/api/settings', async (req, res) => {
   const b = await body(req);
@@ -780,6 +887,11 @@ R('PUT', '/api/settings', async (req, res) => {
     for (const p of procs.values()) { p.statusSentAt = 0; p.pushStatus(true); }
   }
   if (b.health) cfg.health = { minFreeGB: Math.max(1, +b.health.minFreeGB || 20) };
+  if (typeof b.curseforgeKey === 'string' || b.removeCfKey) {
+    const k = String(b.curseforgeKey || '').trim();
+    if (k && !/^\$2[aby]\$\d\d\$[./\w]{40,}$|^[\w.\-$/]{30,}$/.test(k)) throw new Error("That doesn't look like a CurseForge API key. Copy it from console.curseforge.com → API keys.");
+    if (k || b.removeCfKey) { cfg.curseforgeKey = b.removeCfKey ? '' : k; activity.add({ who: webWho(req), action: b.removeCfKey ? 'remove CurseForge key' : 'set CurseForge key' }); }
+  }
   if (b.bot) {
     const token = typeof b.bot.token === 'string' ? b.bot.token.trim() : '';
     if (token && !/^[\w-]{20,}\.[\w-]{4,}\.[\w-]{20,}$/.test(token)) throw new Error("That doesn't look like a bot token. Copy it from the Developer Portal: Bot → Reset Token.");
@@ -793,6 +905,38 @@ R('PUT', '/api/settings', async (req, res) => {
   save(); json(res, 200, { ok: true });
 });
 if (process.env.MCD_TEST_HOOKS === '1') R('POST', '/api/_test/crash', async (req, res) => { json(res, 200, { ok: true }); setTimeout(() => { throw new Error('Test crash'); }, 100); });
+// ---------- pack updates ----------
+const updView = p => ({ pack: p.s.pack, packName: p.s.packName, installed: p.installedVersion(), latest: p.latestInfo, hasCfKey: !!cfg.curseforgeKey,
+  upd: { phase: p.upd.phase, plan: p.upd.plan, log: p.upd.log.slice(-60), error: p.upd.error, from: p.upd.from, to: p.upd.to, progress: p.upd.progress }, history: updater.history(p.dir), running: !!p.child });
+R('GET', '/api/servers/(\\w+)/updates', async (req, res, url, [id]) => json(res, 200, updView(srv(id))));
+R('PUT', '/api/servers/(\\w+)/pack', async (req, res, url, [id]) => {
+  const p = srv(id), b = await body(req), source = ['curseforge', 'ftb', ''].includes(b.source) ? b.source : '';
+  p.s.pack = { ...(p.s.pack || {}), source, project: String(b.project || '').trim().slice(0, 100), announced: null };
+  if ('installed' in b) p.s.pack.installed = String(b.installed || '').trim() || null;
+  save(); logAct(webWho(req), 'change pack source', p.s); p.latestInfo = null;
+  try { await checkUpdates(p, false); } catch (e) { p.latestInfo = { error: e.message, checkedAt: Date.now() }; }
+  json(res, 200, updView(p));
+});
+R('POST', '/api/servers/(\\w+)/updates/check', async (req, res, url, [id]) => { const p = srv(id); try { await checkUpdates(p); } catch (e) { p.latestInfo = { ...(p.latestInfo || {}), error: e.message, checkedAt: Date.now() }; } json(res, 200, updView(p)); });
+R('POST', '/api/servers/(\\w+)/updates/prepare', async (req, res, url, [id]) => { const p = srv(id), { zip, version } = await body(req); await p.prepareUpdate(String(zip || ''), version || null); json(res, 200, updView(p)); });
+R('POST', '/api/servers/(\\w+)/updates/upload', async (req, res, url, [id]) => {
+  const p = srv(id), name = path.basename(url.searchParams.get('name') || 'server-files.zip').replace(/[^\w\- .+]/g, '') || 'server-files.zip';
+  const dir = path.join(p.dir, '.console-update', 'uploads'); fs.mkdirSync(dir, { recursive: true }); const dest = path.join(dir, name);
+  await new Promise((ok, bad) => { const f = fs.createWriteStream(dest); req.pipe(f); f.on('finish', ok); f.on('error', bad); req.on('error', bad); });
+  try { await p.prepareUpdate(dest, null); } finally { fs.rm(dest, () => {}); }
+  json(res, 200, updView(p));
+});
+R('POST', '/api/servers/(\\w+)/updates/download', async (req, res, url, [id]) => { const p = srv(id); logAct(webWho(req), 'download update', p.s); p.downloadUpdate().catch(() => {}); json(res, 200, { ok: true }); });
+R('POST', '/api/servers/(\\w+)/updates/apply', async (req, res, url, [id]) => {
+  const p = srv(id), { keepMods = [] } = await body(req); if (p.upd.phase !== 'ready') throw new Error('Prepare an update first.');
+  p.runUpdate({ keepMods: keepMods.map(f => path.basename(String(f))), who: webWho(req) }).catch(() => {}); json(res, 200, { ok: true });
+});
+R('POST', '/api/servers/(\\w+)/updates/cancel', async (req, res, url, [id]) => {
+  const p = srv(id); if (p.upd.phase !== 'ready') throw new Error('Nothing to cancel.');
+  fs.rmSync(path.join(p.dir, '.console-update', p.upd.plan.id), { recursive: true, force: true }); p.upd = { phase: 'idle', log: [], plan: null, error: null }; json(res, 200, updView(p));
+});
+R('POST', '/api/servers/(\\w+)/updates/rollback', async (req, res, url, [id]) => { const p = srv(id), b = await body(req); p.rollbackUpdate({ id: b.id || null, restoreWorld: b.restoreWorld !== false, who: webWho(req) }).catch(() => {}); json(res, 200, { ok: true }); });
+
 R('GET', '/api/activity', async (req, res) => json(res, 200, { items: activity.recent(300) }));
 R('POST', '/api/discord-test', async (req, res) => { const { webhook } = await body(req); await D.post(webhook || cfg.discord.webhook || cfg.discord.statusWebhook, { username: 'Server Console', embeds: [D.alertEmbed('info', 'Test message', 'Your Server Console can post to this channel.')] }); json(res, 200, { ok: true }); });
 
