@@ -19,6 +19,10 @@ controlled from a browser (PC or phone) and from Discord.
 - Control commands only for an admin role you choose; everyone else gets status.
 - Activity log: who did what, from the web or Discord.
 
+## Extras ✅
+- Backup checking: every backup is read back and checked for `level.dat` and the map;
+  damaged backups are flagged in Discord and never push out a good one.
+
 ## Phase 3: one-click pack updates
 - Watch CurseForge and FTB for new pack versions; post "ATM10 8.9 is out" to Discord.
 - Update assistant: backup, swap mods/config/kubejs/datapacks (old ones kept),

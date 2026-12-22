@@ -13,7 +13,7 @@ let ok = 0, bad = 0; const check = (name, cond, extra = '') => { cond ? ok++ : b
 (async () => {
   const dc = await mockDiscord.start({ token: TOKEN });
   execSync(`cp -r "${SRC}/." "${APP}"`); fs.rmSync(path.join(APP, 'data'), { recursive: true, force: true }); fs.mkdirSync(path.join(APP, 'data'));
-  fs.mkdirSync(path.join(SRV, 'world'), { recursive: true }); fs.writeFileSync(path.join(SRV, 'world', 'level.dat'), 'x');
+  fs.mkdirSync(path.join(SRV, 'world', 'region'), { recursive: true }); fs.writeFileSync(path.join(SRV, 'world', 'level.dat'), 'x'); fs.writeFileSync(path.join(SRV, 'world', 'region', 'r.0.0.mca'), 'map');
   fs.writeFileSync(path.join(SRV, 'server.properties'), 'motd=All The Mods 10 - 8.8\nmax-players=20\n');
   fs.writeFileSync(path.join(APP, 'data', 'config.json'), JSON.stringify({ port: PORT, sessions: {}, bot: { token: TOKEN, adminRoleId: '123456789012345678' },
     servers: [{ id: 'aaa', name: 'All the Mods 10', dir: SRV, customCmd: `node "${path.join(SRC, 'test', 'fakemc.js')}"`, ramGB: 12, autoRestart: false, backup: { everyHours: 0, keep: 3 } }] }));
@@ -40,7 +40,7 @@ let ok = 0, bad = 0; const check = (name, cond, extra = '') => { cond ? ok++ : b
     t = dc.command('say', { message: 'hello from discord' }, admin); await sleep(1500);
     check('/say sends the message into the game', /Sent to/.test(answerText(t)), answerText(t));
     t = dc.command('backup', {}, { user: { id: '9', username: 'Owner' }, roles: [], permissions: '8' }); await sleep(3000);
-    check('/backup works for Discord server admins', /Backup of \*\*All the Mods 10\*\* saved/.test(answerText(t)), answerText(t));
+    check('/backup works for Discord server admins and says it was checked', /Backup of \*\*All the Mods 10\*\* saved/.test(answerText(t)) && /✅ Checked/.test(answerText(t)), answerText(t));
     t = dc.command('stop', {}, admin); await sleep(2500);
     check('/stop works for the admin role', /Stopping/.test(answerText(t)), answerText(t));
     const r = await fetch(`http://127.0.0.1:${PORT}/api/setup`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: 'secret123' }) });

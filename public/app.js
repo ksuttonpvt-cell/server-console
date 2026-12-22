@@ -257,18 +257,25 @@ async function tabBackups(m) {
     <label>Back up every<select id="bev">${[[0, 'Never (manual only)'], [1, '1 hour'], [2, '2 hours'], [3, '3 hours'], [6, '6 hours'], [12, '12 hours'], [24, '24 hours']].map(([v, n]) => `<option value="${v}" ${(s.backup?.everyHours ?? 6) == v ? 'selected' : ''}>${n}</option>`).join('')}</select><span class="hint">Only while the server is running. The world keeps running during a backup.</span></label>
     <label>Keep the newest<input id="bkeep" type="number" min="1" max="200" value="${s.backup?.keep ?? 10}"><span class="hint">Older backups are deleted automatically.</span></label>
     <button class="go">Save</button><p class="mute" style="font-size:13px">Backups are saved in the dashboard's <code>data\\backups</code> folder. For extra safety, copy some to another drive or cloud storage now and then.</p></form></div>`;
-  $('#mkb').onclick = tryIt(async () => { $('#mkb').disabled = true; toast('Backing up… this can take a minute for big worlds.'); try { const j = await api('POST', `/api/servers/${S.cur}/backups`); toast('Backup saved: ' + j.file); } finally { if ($('#mkb')) $('#mkb').disabled = false; } loadBackups(); });
+  $('#mkb').onclick = tryIt(async () => { $('#mkb').disabled = true; toast('Backing up and checking… this can take a few minutes for big worlds.'); try { const j = await api('POST', `/api/servers/${S.cur}/backups`); toast(j.check && j.check.state === 'damaged' ? 'The backup is damaged: ' + j.check.detail : 'Backup saved and checked ✓', j.check && j.check.state === 'damaged'); } finally { if ($('#mkb')) $('#mkb').disabled = false; } loadBackups(); });
   $('#bset').onsubmit = tryIt(async e => { e.preventDefault(); await saveServer({ backup: { everyHours: +$('#bev').value, keep: +$('#bkeep').value } }); toast('Backup schedule saved'); });
   loadBackups();
+}
+function checkBadge(b) {
+  const c = b.check; if (!c) return `<button class="sm ghost" data-chk="${esc(b.file)}" title="Not checked yet">Check</button>`;
+  const [cls, txt] = c.state === 'ok' ? ['ok', '✅ Checked'] : c.state === 'warning' ? ['warnc', '⚠️ Check'] : ['badc', '⛔ Damaged'];
+  return `<span class="${cls}" style="font-size:13px;font-weight:700" title="${esc(c.detail)}">${txt}</span>`;
 }
 const loadBackups = tryIt(async () => {
   const j = await api('GET', `/api/servers/${S.cur}/backups`), o = $('#blist'); if (!o) return;
   o.innerHTML = j.backups.length ? j.backups.map(b => `<div><div class="grow"><b>${fmtDate(b.time)}</b><div class="mute" style="font-size:13px">${esc(fmtB(b.size))} · ${/_scheduled/.test(b.file) ? 'automatic' : /_daily/.test(b.file) ? 'daily restart' : 'manual'}</div></div>
-    <a class="btn sm" href="/api/servers/${esc(S.cur)}/backup-file?file=${encodeURIComponent(b.file)}">Download</a><button class="sm yel" data-res="${esc(b.file)}">Restore</button><button class="sm ghost" data-del="${esc(b.file)}" aria-label="Delete backup">Delete</button></div>`).join('')
+    ${checkBadge(b)}<a class="btn sm" href="/api/servers/${esc(S.cur)}/backup-file?file=${encodeURIComponent(b.file)}">Download</a><button class="sm yel" data-res="${esc(b.file)}">Restore</button><button class="sm ghost" data-del="${esc(b.file)}" aria-label="Delete backup">Delete</button></div>`).join('')
     : '<p class="empty">No backups yet. Click "Back up now" to make the first one.</p>';
+  $$('[data-chk]').forEach(b => b.onclick = tryIt(async () => { b.disabled = true; b.textContent = 'Checking…'; const r = await api('POST', `/api/servers/${S.cur}/backups/check`, { file: b.dataset.chk }); toast(r.check.state === 'damaged' ? 'Damaged: ' + r.check.detail : 'Checked: ' + r.check.detail, r.check.state === 'damaged'); loadBackups(); }));
   $$('[data-res]').forEach(b => b.onclick = tryIt(async () => {
     if (S.status?.state !== 'stopped' && S.status?.state !== 'crashed') return toast('Stop the server first, then restore.', true);
-    if (!await confirmDlg('Restore this backup?', `The world goes back to how it was on ${fmtDate(j.backups.find(x => x.file === b.dataset.res).time)}. Your current world is kept in a separate folder, just in case.`, 'Restore', 'yel')) return;
+    const bk = j.backups.find(x => x.file === b.dataset.res), dmg = bk.check && bk.check.state === 'damaged';
+    if (!await confirmDlg(dmg ? 'Restore a DAMAGED backup?' : 'Restore this backup?', `${dmg ? `This backup failed its check (${bk.check.detail}). Restoring it may give you a broken world. ` : ''}The world goes back to how it was on ${fmtDate(bk.time)}. Your current world is kept in a separate folder, just in case.`, 'Restore', dmg ? 'stop' : 'yel')) return;
     await api('POST', `/api/servers/${S.cur}/restore`, { file: b.dataset.res }); toast('World restored. Start the server when ready.');
   }));
   $$('[data-del]').forEach(b => b.onclick = tryIt(async () => { if (!await confirmDlg('Delete this backup?', 'This cannot be undone.', 'Delete', 'stop')) return; await api('DELETE', `/api/servers/${S.cur}/backups?file=${encodeURIComponent(b.dataset.del)}`); loadBackups(); }));

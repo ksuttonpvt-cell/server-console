@@ -4,7 +4,7 @@ const http = require('http'), https = require('https'), fs = require('fs'), fsp 
 const path = require('path'), os = require('os'), crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const D = require('./lib/discord'), crash = require('./lib/crash'), health = require('./lib/health');
-const { Bot } = require('./lib/bot'), { Activity } = require('./lib/activity');
+const { Bot } = require('./lib/bot'), { Activity } = require('./lib/activity'), bcheck = require('./lib/backupcheck');
 
 const WIN = process.platform === 'win32';
 const ROOT = __dirname;
@@ -131,7 +131,7 @@ function writeRam(dir, gb) {
 const ALERT_TITLE = { start: 'Server is UP', stop: 'Server stopped', crash: 'Server crashed', join: 'joined', leave: 'left', backup: 'Backup saved', daily: 'Daily restart', lag: 'Server is lagging', disk: 'Disk space is low' };
 // Posts an alert to the alerts webhook (or the status one if that's all there is).
 function discord(kind, server, text, title) {
-  const d = cfg.discord, url = d.webhook || d.statusWebhook; if (!url || !d.events?.[kind]) return;
+  const d = cfg.discord, url = d.webhook || d.statusWebhook; if (!url || (kind !== 'backupbad' && !d.events?.[kind])) return;
   const head = title || (server ? `${ALERT_TITLE[kind] || kind} - ${server.name}` : ALERT_TITLE[kind] || 'Dashboard');
   D.post(url, { username: 'Server Console', embeds: [D.alertEmbed(kind, head, text)] }).catch(e => console.log('Discord alert failed: ' + e.message));
 }
@@ -364,7 +364,7 @@ class Mc {
     if (this.busy) throw new Error('Busy: ' + this.busy);
     const world = this.worldName(); if (!exists(path.join(this.dir, world))) throw new Error(`No world folder "${world}" yet. Start the server once first.`);
     this.busy = 'backup'; this.send({ type: 'status', status: this.status() });
-    const live = this.state === 'running';
+    let live = this.state === 'running';
     try {
       if (live) {
         this.info('Backup: pausing auto-save and flushing the world to disk.');
@@ -376,17 +376,44 @@ class Mc {
       this.info(`Backup: writing ${file}`);
       const r = await run('tar', WIN ? ['-a', '-c', '-f', out, world] : ['-czf', out, world], { cwd: this.dir });
       if (r.err && !exists(out)) throw new Error('tar failed: ' + (r.errOut || r.err.message));
-      const size = fs.statSync(out).size; this.lastBackup = Date.now();
-      this.info(`Backup done: ${file} (${(size / 1048576).toFixed(0)} MB)`);
-      discord('backup', this.s, `Backup saved: ${file} (${(size / 1048576).toFixed(0)} MB).`);
+      const size = fs.statSync(out).size, mb = (size / 1048576).toFixed(0); this.lastBackup = Date.now();
+      if (live) { this.write('save-on'); live = false; }   // the world can keep saving while the backup is checked
+      this.info(`Backup done: ${file} (${mb} MB). Checking it...`);
+      const check = await this.checkBackup(file, world);
+      if (check.state === 'damaged') {
+        this.info(`⚠️ Backup check failed: ${check.detail} Older backups are kept.`);
+        discord('backupbad', this.s, `\`${file}\`\n${check.detail}\nYour older backups are kept. Try **Back up now** again; if it fails again, check free disk space.`, `Backup is damaged - ${this.s.name}`);
+      } else {
+        this.info(`Backup checked (${check.secs}s): ${check.detail}`);
+        discord('backup', this.s, `\`${file}\` - ${mb} MB\n${check.state === 'ok' ? '✅ Checked' : '⚠️ Check'}: ${check.detail}`);
+      }
       this.prune(); return file;
     } finally {
       if (live) this.write('save-on');
       this.busy = null; this.send({ type: 'status', status: this.status() });
     }
   }
-  backups() { const d = this.bdir(); return fs.readdirSync(d).filter(f => /\.(zip|tar\.gz)$/.test(f)).map(f => { const s = fs.statSync(path.join(d, f)); return { file: f, size: s.size, time: s.mtimeMs }; }).sort((a, b) => b.time - a.time); }
-  prune() { const keep = (this.s.backup || {}).keep || 10; for (const b of this.backups().slice(keep)) { if (/_(scheduled|manual|daily)\./.test(b.file)) try { fs.unlinkSync(path.join(this.bdir(), b.file)); } catch {} } }
+  backups() { const d = this.bdir(), checks = this.checks(); return fs.readdirSync(d).filter(f => /\.(zip|tar\.gz)$/.test(f)).map(f => { const s = fs.statSync(path.join(d, f)); return { file: f, size: s.size, time: s.mtimeMs, check: checks[f] || null }; }).sort((a, b) => b.time - a.time); }
+  // backup check results, kept next to the backups in checks.json
+  checks() { try { return JSON.parse(fs.readFileSync(path.join(this.bdir(), 'checks.json'), 'utf8')); } catch { return {}; } }
+  async checkBackup(file, world = this.worldName()) {
+    const src = path.join(this.bdir(), path.basename(file)); if (!exists(src)) throw new Error('Backup not found');
+    let check; try { check = await bcheck.verify(src, world, path.join(this.dir, world)); } catch (e) { check = { state: 'damaged', detail: 'Could not check it: ' + e.message, at: Date.now() }; }
+    const all = this.checks(), names = new Set(fs.readdirSync(this.bdir()));
+    for (const k of Object.keys(all)) if (!names.has(k)) delete all[k];   // forget deleted backups
+    all[path.basename(file)] = check; fs.writeFileSync(path.join(this.bdir(), 'checks.json'), JSON.stringify(all, null, 1));
+    this.lastBackupCheck = check; return check;
+  }
+  // Keep the newest N good backups. A damaged backup never pushes out a good one,
+  // and is deleted once a newer good backup exists.
+  prune() {
+    const keep = (this.s.backup || {}).keep || 10; let good = 0;
+    for (const b of this.backups()) {
+      if (!/_(scheduled|manual|daily)\./.test(b.file)) continue;
+      const bad = b.check && b.check.state === 'damaged';
+      if (bad ? good > 0 : ++good > keep) try { fs.unlinkSync(path.join(this.bdir(), b.file)); this.info(`Deleted old backup ${b.file}${bad ? ' (damaged)' : ''}.`); } catch {}
+    }
+  }
   async restore(file) {
     if (this.child) throw new Error('Stop the server before restoring a backup.');
     const src = path.join(this.bdir(), path.basename(file)); if (!exists(src)) throw new Error('Backup not found');
@@ -519,8 +546,9 @@ const botHandler = {
       return { content: `🔄 Restarting **${n}**. Back in a few minutes.` };
     }
     if (name === 'backup') {
-      logAct(via, 'backup', p.s); const file = await p.backup('manual');
-      return { content: `💾 Backup of **${n}** saved: \`${file}\`` };
+      logAct(via, 'backup', p.s); const file = await p.backup('manual'), c = p.lastBackupCheck;
+      if (c && c.state === 'damaged') return { content: `⚠️ The backup of **${n}** was made but is damaged: ${c.detail} Older backups are kept.` };
+      return { content: `💾 Backup of **${n}** saved: \`${file}\`${c ? `\n${c.state === 'ok' ? '✅ Checked' : '⚠️ Check'}: ${c.detail}` : ''}` };
     }
     if (name === 'say') {
       if (p.state !== 'running') return { content: `**${n}** isn't running.` };
@@ -649,7 +677,12 @@ R('GET', '/api/servers/(\\w+)/events', async (req, res, url, [id]) => {
   req.on('close', () => { clearInterval(ka); p.clients.delete(res); });
 });
 R('GET', '/api/servers/(\\w+)/backups', async (req, res, url, [id]) => json(res, 200, { backups: srv(id).backups() }));
-R('POST', '/api/servers/(\\w+)/backups', async (req, res, url, [id]) => { logAct(webWho(req), 'backup', srv(id).s); json(res, 200, { file: await srv(id).backup('manual') }); });
+R('POST', '/api/servers/(\\w+)/backups', async (req, res, url, [id]) => { const p = srv(id); logAct(webWho(req), 'backup', p.s); const file = await p.backup('manual'); json(res, 200, { file, check: p.lastBackupCheck }); });
+R('POST', '/api/servers/(\\w+)/backups/check', async (req, res, url, [id]) => {
+  const p = srv(id); if (p.busy) throw new Error('Busy: ' + p.busy); const { file } = await body(req);
+  p.busy = 'checking backup'; p.send({ type: 'status', status: p.status() });
+  try { json(res, 200, { check: await p.checkBackup(file) }); } finally { p.busy = null; p.send({ type: 'status', status: p.status() }); }
+});
 R('POST', '/api/servers/(\\w+)/restore', async (req, res, url, [id]) => { const { file } = await body(req); logAct(webWho(req), 'restore', srv(id).s, path.basename(String(file))); await srv(id).restore(file); json(res, 200, { ok: true }); });
 R('DELETE', '/api/servers/(\\w+)/backups', async (req, res, url, [id]) => { const f = path.join(srv(id).bdir(), path.basename(url.searchParams.get('file') || '')); fs.unlinkSync(f); json(res, 200, { ok: true }); });
 R('GET', '/api/servers/(\\w+)/backup-file', async (req, res, url, [id]) => {

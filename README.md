@@ -45,6 +45,12 @@ and from now on start and stop servers from the console.
 - **Players:** op, kick, ban and whitelist with one click.
 - **Backups:** back up now, every few hours, and during the daily restart while the
   server is off. Download or restore a backup. Stored in `data\backups`.
+- **Every backup is checked** right after it's made: the console reads the whole backup
+  back and makes sure the world's key files (`level.dat` and the map's region files) are
+  in it. Discord says **✅ Checked**, or sends a red **Backup is damaged** alert. A
+  damaged backup never pushes a good one out; it's deleted once a newer good backup
+  exists. Older backups get a **Check** button on the Backups tab. Restoring a damaged
+  backup asks you twice.
 - **Health & problems:** when the server crashes, it explains why in plain language and
   how to fix it, e.g. "polyeng needs polymorph, which isn't installed", with a
   **Disable** button for leftover mods (moved to `mods-disabled`; you can enable them again).
@@ -125,9 +131,11 @@ from the web page or from Discord.
 
 No packages: `node server.js` runs it. `lib/discord.js` (webhooks and messages),
 `lib/bot.js` (Discord bot over Node's built-in WebSocket), `lib/crash.js` (crash
-explanations), `lib/health.js` (disk, Java, playit), `lib/activity.js` (activity log).
+explanations), `lib/health.js` (disk, Java, playit), `lib/activity.js` (activity log),
+`lib/backupcheck.js` (checks each backup).
 
 Tests run the console against a pretend Minecraft server (`test/fakemc.js`) and a pretend
 Discord (`test/mockdiscord.js`), no real Discord or Minecraft needed:
 - `node test/integration.js` — status message, alerts, crash explanations, health
 - `node test/bot.js` — slash commands, admin permissions, activity log
+- `node test/backupcheck.js` — good, incomplete and corrupt backups, alerts, pruning
