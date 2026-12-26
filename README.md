@@ -67,8 +67,11 @@ To update a CurseForge pack like All the Mods 10:
 The old pack is kept in the server's `.console-update` folder for the last 2 updates.
 Discord: `/updates` tells anyone whether a new version is out.
 
-FTB packs (FTB Evolution 2) get the version checks and alerts; updating them still means
-running FTB's server installer for the new version in the server folder.
+**FTB packs** (FTB Evolution 2) update the same way, with no installer and no zip: click
+**Download and prepare** and the console builds the new version's server files from FTB's
+own file list. Files the server already has are reused, so only what changed is
+downloaded; client-only mods and shader packs are left out, and every file's checksum is
+checked. The new NeoForge version is installed on the first start.
 
 ## Discord
 
@@ -155,7 +158,7 @@ No packages: `node server.js` runs it. `lib/discord.js` (webhooks and messages),
 `lib/bot.js` (Discord bot over Node's built-in WebSocket), `lib/crash.js` (crash
 explanations), `lib/health.js` (disk, Java, playit), `lib/activity.js` (activity log),
 `lib/backupcheck.js` (checks each backup), `lib/packs.js` (new versions, downloads),
-`lib/updater.js` (applying and rolling back pack updates), `lib/rcon.js`, `lib/runstate.js`.
+`lib/updater.js` (applying and rolling back pack updates), `lib/ftb.js` (building FTB versions), `lib/rcon.js`, `lib/runstate.js`.
 
 Tests run the console against a pretend Minecraft server (`test/fakemc.js`) and a pretend
 Discord (`test/mockdiscord.js`), no real Discord or Minecraft needed:
@@ -166,3 +169,4 @@ Discord (`test/mockdiscord.js`), no real Discord or Minecraft needed:
 - `node test/rcon.js` — the RCON client
 - `node test/updates.js` — version checks, update preview, applying, a failed update, rollback
 - `node test/announce.js` — scheduled announcements
+- `node test/ftb.js` — building FTB pack versions from FTB's file list, the FTB update and rollback

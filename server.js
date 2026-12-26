@@ -6,7 +6,7 @@ const { spawn, execFile } = require('child_process');
 const D = require('./lib/discord'), crash = require('./lib/crash'), health = require('./lib/health');
 const { Bot } = require('./lib/bot'), { Activity } = require('./lib/activity'), bcheck = require('./lib/backupcheck');
 const rcon = require('./lib/rcon'), { RunState, alive, looksLikeServer, killTree } = require('./lib/runstate');
-const packs = require('./lib/packs'), updater = require('./lib/updater');
+const packs = require('./lib/packs'), updater = require('./lib/updater'), ftb = require('./lib/ftb');
 
 const WIN = process.platform === 'win32';
 const ROOT = __dirname;
@@ -86,8 +86,10 @@ function wantedNeoForge(dir) {
   for (const f of ['startserver.bat', 'startserver.sh', 'run.bat', 'run.sh']) {
     try { const m = fs.readFileSync(path.join(dir, f), 'utf8').match(/NEOFORGE_VERSION\s*=\s*"?([0-9][\w.\-]*)/i); if (m) return m[1]; } catch {}
   }
-  return null;
+  return ftbVersion(dir).neoforge || null;   // FTB packs the console built
 }
+// what the console wrote when it last built this server's FTB pack: { version, neoforge, ... }
+function ftbVersion(dir) { try { return JSON.parse(fs.readFileSync(path.join(dir, '.ftb-version.json'), 'utf8')) || {}; } catch { return {}; } }
 function findArgsFile(dir) {
   const name = WIN ? 'win_args.txt' : 'unix_args.txt';
   const want = wantedNeoForge(dir);
@@ -397,7 +399,7 @@ class Mc {
   }
 
   // ---------- pack updates ----------
-  installedVersion() { return (this.s.pack && this.s.pack.installed) || D.packVersion(readProps(this.dir).motd); }
+  installedVersion() { return (this.s.pack && this.s.pack.installed) || ftbVersion(this.dir).version || D.packVersion(readProps(this.dir).motd); }
   updLog(msg) { this.upd.log.push({ t: Date.now(), msg }); if (this.upd.log.length > 300) this.upd.log.shift(); this.info('Update: ' + msg); this.send({ type: 'status', status: this.status() }); }
   updBusy() { return ['preparing', 'downloading', 'applying', 'starting', 'rollingback'].includes(this.upd.phase); }
   async prepareUpdate(zip, version) {
@@ -415,6 +417,7 @@ class Mc {
   async downloadUpdate() {
     const info = this.latestInfo; if (!info || !info.canDownload) throw new Error('No downloadable update. Check for updates first (automatic downloads need a CurseForge API key).');
     if (this.updBusy()) throw new Error('An update is already in progress.');
+    if (this.s.pack && this.s.pack.source === 'ftb') return this.buildFtbUpdate(info);
     this.upd = { phase: 'downloading', log: [], plan: null, error: null };
     const dir = path.join(this.dir, '.console-update', 'downloads'); fs.mkdirSync(dir, { recursive: true });
     try {
@@ -423,6 +426,25 @@ class Mc {
         (got, total) => { this.upd.progress = { got, total }; this.send({ type: 'status', status: this.status() }); });
       this.upd.phase = 'idle'; await this.prepareUpdate(r.file, info.version);
     } catch (e) { this.upd.phase = 'idle'; this.upd.error = e.message; this.updLog('⚠️ ' + e.message); throw e; }
+  }
+  // FTB: build the new version's server files from FTB's file list, reusing files the server already has
+  async buildFtbUpdate(info) {
+    this.upd = { phase: 'downloading', log: [], plan: null, error: null };
+    const { id, dir } = updater.newUpdate(this.dir);
+    try {
+      this.updLog(`Getting FTB's file list for ${info.version} and building the server files. Files you already have are reused.`);
+      const r = await ftb.build(this.dir, info.packId || this.s.pack.project, info.fileId, dir, p => { this.upd.progress = { got: p.done, total: p.total, unit: 'files', downloaded: p.downloaded, reused: p.reused }; this.send({ type: 'status', status: this.status() }); });
+      this.updLog(`Built ${r.total} files: ${r.reused} reused, ${r.downloaded} downloaded (${(r.bytes / 1048576).toFixed(0)} MB).${r.neoforge ? ` NeoForge ${r.neoforge}.` : ''}`);
+      this.upd.phase = 'preparing';
+      const plan = updater.prepareBuilt(this.dir, id, { keepMods: (this.s.pack && this.s.pack.keepMods) || [], worldName: this.worldName(), zip: `FTB ${info.name || info.version}`, version: info.version });
+      if (r.neoforge && !plan.neoforge.to) plan.neoforge.to = r.neoforge;
+      this.upd.plan = plan; this.upd.phase = 'ready'; updater.cleanup(this.dir, 2, plan.id);
+      this.updLog(`Ready: ${plan.mods.added.length} mods added, ${plan.mods.updated.length} updated, ${plan.mods.leftovers.length} not in the new pack.`);
+      return plan;
+    } catch (e) {
+      fs.rmSync(path.join(this.dir, '.console-update', id), { recursive: true, force: true });
+      this.upd.phase = 'idle'; this.upd.error = e.message; this.updLog('⚠️ ' + e.message); throw e;
+    }
   }
   waitStarted(ms) {
     return new Promise(res => { const end = Date.now() + ms, t = setInterval(() => {

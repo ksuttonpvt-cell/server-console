@@ -34,9 +34,9 @@ controlled from a browser (PC or phone) and from Discord.
 - Automatic download of CurseForge server files with an optional API key.
 - One-click rollback, optionally with the world from just before the update.
 
-## Phase 3b: FTB updates
-- Update FTB packs (FTB Evolution 2) from the console too, using the FTB API's file list
-  instead of running FTB's installer by hand.
+## Phase 3b: FTB updates ✅
+- FTB packs (FTB Evolution 2) update from the console too: the server files are built from
+  FTB's file list, reusing unchanged files and checking every checksum. No installer needed.
 
 ## Phase 4: polish and any server
 - Fabric, Forge, NeoForge and vanilla.

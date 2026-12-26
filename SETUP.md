@@ -127,7 +127,7 @@ Everyone can use `/status`, `/players` and `/updates`; admins also `/start`, `/s
 | See if it's running, players, TPS | Overview, or `/status` in Discord |
 | Know why it crashed | Health & problems (and the Discord crash alert) |
 | Back up now / restore | Backups (every backup is checked automatically) |
-| Update the modpack | Updates (preview, then **Update now**; **Roll back** if needed) |
+| Update the modpack | Updates (CurseForge and FTB packs: preview, then **Update now**; **Roll back** if needed) |
 | Post messages in game chat on a timer | Server settings → Announcements |
 | See who did what | Dashboard settings → Activity |
 

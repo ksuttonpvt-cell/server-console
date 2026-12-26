@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.0 — FTB pack updates
+
+- **FTB packs update from the console** (FTB Evolution 2): **Download and prepare** builds the
+  new version's server files from FTB's own file list, then the usual preview, **Update now**
+  and **Roll back** apply. No FTB installer needed.
+- Only changed files are downloaded: files the server already has with the same checksum
+  are reused. Client-only mods and shader/resource packs are left out.
+- Every downloaded file is checked against FTB's checksum; damaged downloads are retried,
+  and an unsafe path in a file list stops the build.
+- The console reads the pack's NeoForge version from the build, installs it on the first
+  start, and picks the matching Java (25 for Minecraft 26).
+
 ## 1.0.0 — first release
 
 Everything in one program: it replaces the older dashboard, ServerCheck.ps1 and the start files.
