@@ -1,6 +1,6 @@
 {
   "name": "server-console",
-  "version": "1.8.1",
+  "version": "2.0.0",
   "private": true,
   "description": "Runs and watches your Minecraft servers on your own Windows PC, from a browser and from Discord.",
   "license": "MIT",

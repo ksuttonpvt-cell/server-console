@@ -31,11 +31,23 @@ async function boot() {
   if (S.es) { S.es.close(); S.es = null; }
   const st = await api('GET', '/api/state');
   if (!st.authed) return renderAuth(st.needsPassword);
-  await loadServers();
+  await Promise.all([loadServers(), loadArt()]);
   if (!S.servers.length) return renderWizard();
   if (!cur()) S.cur = S.servers[0].id;
   openServer(S.cur);
 }
+// ---------------- artwork ----------------
+// Real game pictures when the console can find them (Minecraft's own files and the mods), else emoji.
+async function loadArt() {
+  try { S.art = await api('GET', '/api/art'); } catch { S.art = null; } S.artV = new Set((S.art && S.art.vanilla) || []);
+  // block textures for the backgrounds (top bar, side bar, banner)
+  for (const k of ['dirt', 'grass_side', 'grass_top', 'deepslate', 'planks', 'stone', 'cobble', 'bricks', 'obsidian', 'bookshelf'])
+    document.documentElement.style.setProperty('--t-' + k, S.artV.has(k) ? `url(/api/art/v/${k})` : 'none');
+  document.body.classList.toggle('has-art', S.artV.size > 0);
+}
+const ic = (key, emo, cls = '') => S.artV && S.artV.has(key) ? `<img class="px ${cls}" src="/api/art/v/${key}" alt="" aria-hidden="true" draggable="false">` : `<span class="emo ${cls}" aria-hidden="true">${emo}</span>`;
+const headImg = (name, cls = '') => `<span class="head ${cls}" style="background:${hue(name)}" aria-hidden="true">${esc(String(name)[0].toUpperCase())}<img src="/api/head/${encodeURIComponent(name)}" alt="" loading="lazy" onerror="this.remove()"></span>`;
+const artUrl = key => S.artV && S.artV.has(key) ? `/api/art/v/${key}` : null;
 async function loadServers() { const j = await api('GET', '/api/servers'); S.servers = j.servers; S.sys = j.sys; }
 
 function renderAuth(first) {
@@ -55,7 +67,8 @@ function renderAuth(first) {
 }
 
 // ---------------- shell ----------------
-const TABS = [['overview', 'Overview'], ['console', 'Console'], ['players', 'Players'], ['backups', 'Backups'], ['updates', 'Updates'], ['health', 'Health & problems'], ['files', 'Files'], ['settings', 'Server settings']];
+const TABS = [['overview', 'Overview', 'compass', '🧭'], ['console', 'Console', 'written', '📜'], ['players', 'Players', 'name_tag', '🏷️'], ['mods', 'Mods', 'star', '🧩'], ['backups', 'Backups', 'chest_minecart', '📦'],
+  ['updates', 'Updates', 'experience', '✨'], ['health', 'Health & problems', 'totem', '❤️'], ['files', 'Files', 'bookshelf', '📚'], ['settings', 'Server settings', 'crafting', '⚙️']];
 // the console's version, shown next to its name, with a badge when an update is ready
 function verBadge() {
   const v = S.cv; if (!v) return '<span class="ver" id="ver"></span>';
@@ -98,11 +111,21 @@ function openServer(id) {
 }
 function renderShell() {
   const s = cur();
-  app.innerHTML = `${topBar()}<div class="hero"><div class="in">
-    <div class="head"><div><h1 id="sname">${esc(s.name)}</h1><div class="sub" id="ssub">${esc(s.loader || 'Unknown loader')} · ${esc(s.dir)}</div></div>
-    <div class="row"><span class="pill" id="pill"><b></b><span>…</span></span><span id="ctl" class="row"></span></div></div>
-    <div class="tabs" role="tablist">${TABS.map(([k, n]) => `<button role="tab" data-tab="${k}" aria-selected="${S.tab === k}">${n}</button>`).join('')}</div>
-  </div></div><main id="main"></main>`;
+  app.innerHTML = `${topBar()}<div class="layout">
+    <nav class="side" aria-label="Server sections">
+      <div class="srvcard"><span class="srvicon">${ic('grass_side', '🟩')}</span><div class="grow"><b id="sname">${esc(s.name)}</b><div class="sub" id="ssub" title="${esc(s.dir)}">${esc(s.loader || 'Unknown loader')}</div></div></div>
+      <div class="nav" role="tablist" aria-orientation="vertical">${TABS.map(([k, n, key, emo]) => `<button role="tab" data-tab="${k}" aria-selected="${S.tab === k}">${ic(key, emo)}<span>${n}</span></button>`).join('')}</div>
+    </nav>
+    <main id="main"></main>
+    <aside class="panel" aria-label="Server controls">
+      <div class="pcard status"><div class="pstate"><span id="stateic"></span><span class="pill" id="pill"><b></b><span>…</span></span></div><div id="ctl" class="ctl"></div></div>
+      <div class="pcard"><h3>${ic('name_tag', '🏷️', 'h')}Online now</h3><div id="pplayers" class="pplayers"></div></div>
+      <div class="pcard"><h3>${ic('redstone', '📈', 'h')}Performance</h3><div id="pstats"></div></div>
+      <div class="pcard"><h3>${ic('bell', '⚡', 'h')}Quick actions</h3><div class="qa">${QUICK.map((q, i) => `<button class="sm" data-q="${i}">${ic(q[2], q[3])}${q[0]}</button>`).join('')}</div>
+        <form class="row" id="sayf" style="margin-top:10px"><input id="say" placeholder="Message to everyone" style="flex:1 1 120px"><button class="sm go">Say</button></form></div>
+    </aside></div>`;
+  $$('[data-q]').forEach(b => b.onclick = () => send(QUICK[b.dataset.q][1]));
+  $('#sayf').onsubmit = e => { e.preventDefault(); const v = $('#say').value.trim(); if (v) { send('say ' + v); $('#say').value = ''; } };
   bindTop();
   $$('[data-tab]').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; remember(); $$('[data-tab]').forEach(x => x.setAttribute('aria-selected', x === b)); renderTab(); });
   renderTab();
@@ -113,11 +136,30 @@ function controls() {
   $('#pill').className = 'pill ' + st;
   $('#pill span').textContent = (STATE_TXT[st] || st) + (busy ? ` · ${busy}…` : '') + (st === 'running' && S.status.readyAt ? ` · up ${fmtDur(Date.now() - S.status.readyAt)}` : '');
   const html = st === 'sleeping'
-    ? `<button class="go" data-act="start">Wake up</button><button class="ghost" style="color:#fff;border-color:#fff6" data-act="stop">Turn off</button>`
+    ? `<button class="go" data-act="start">${ic('bell', '⏰')}Wake up</button><button class="ghost" data-act="stop">${ic('barrier', '⏹')}Turn off</button>`
     : !on && st !== 'stopping'
-    ? `<button class="go" data-act="start">Start server</button>`
-    : `<button class="yel" data-act="restart" ${st !== 'running' ? 'disabled' : ''}>Restart</button><button class="stop" data-act="stop" ${st === 'stopping' ? 'disabled' : ''}>Stop</button>${st === 'stopping' || st === 'starting' ? '<button class="ghost sm" style="color:#fff;border-color:#fff6" data-act="kill">Force close</button>' : ''}`;
+    ? `<button class="go big" data-act="start">${ic('emerald', '▶')}Start server</button>`
+    : `<button class="yel" data-act="restart" ${st !== 'running' ? 'disabled' : ''}>${ic('clock', '🔄')}Restart</button><button class="stop" data-act="stop" ${st === 'stopping' ? 'disabled' : ''}>${ic('redstone', '⏹')}Stop</button>${st === 'stopping' || st === 'starting' ? `<button class="ghost sm" data-act="kill">${ic('barrier', '✖')}Force close</button>` : ''}`;
   if ($('#ctl').dataset.h !== html) { $('#ctl').innerHTML = html; $('#ctl').dataset.h = html; $$('#ctl [data-act]').forEach(b => b.onclick = () => act(b.dataset.act)); }
+  const sic = { running: ['emerald', '🟢'], starting: ['clock', '⏳'], stopping: ['clock', '⏳'], sleeping: ['bed', '💤'], crashed: ['tnt', '💥'] }[st] || ['redstone', '⭘'];
+  const si = $('#stateic'); if (si && si.dataset.k !== st) { si.dataset.k = st; si.innerHTML = st === 'sleeping' ? '<span class="emo big">💤</span>' : ic(sic[0], sic[1], 'big'); }
+  document.body.dataset.state = st;
+  drawPanel();
+}
+// the right-hand column: who's online (with their faces) and the server's numbers
+function drawPanel() {
+  const st = S.status || {}, on = st.state === 'running', pp = $('#pplayers'), ps = $('#pstats'); if (!pp || !ps) return;
+  const players = st.players || [];
+  const ph = !on ? `<p class="empty">${st.state === 'sleeping' ? 'Sleeping. Joining wakes it up.' : 'Server is offline.'}</p>` : players.length ? players.map(n => `<div class="pl">${headImg(n)}<span>${esc(n)}</span></div>`).join('') : '<p class="empty">Nobody yet.</p>';
+  if (pp.dataset.h !== ph) { pp.innerHTML = ph; pp.dataset.h = ph; }
+  const tps = st.tps, max = st.ramMax ? st.ramMax * 1073741824 : null;
+  const bar = (label, val, pct, cls) => `<div class="pst"><div class="row" style="justify-content:space-between"><span>${label}</span><b class="${cls || ''}">${val}</b></div><div class="meter"><i class="${cls || ''}" style="width:${Math.max(0, Math.min(100, pct || 0)).toFixed(0)}%"></i></div></div>`;
+  const sh = (on ? [
+    bar('Speed (TPS)', tps != null ? tps.toFixed(1) + ' / 20' : '…', tps != null ? tps * 5 : 0, tps == null ? '' : tps >= 18 ? 'ok' : tps >= 14 ? 'warnc' : 'badc'),
+    bar('Memory', st.ram ? fmtB(st.ram) + (st.ramMax ? ` / ${st.ramMax} GB` : '') : '…', max && st.ram ? st.ram / max * 100 : 0, max && st.ram / max > .92 ? 'warnc' : ''),
+    bar('CPU', st.cpu != null ? st.cpu.toFixed(0) + '%' : '…', st.cpu || 0)].join('') : '')
+    + (S.sys ? bar('This PC: memory', `${fmtB(S.sys.used)} / ${fmtB(S.sys.total)}`, S.sys.used / S.sys.total * 100) : '');
+  if (ps.dataset.h !== sh) { ps.innerHTML = sh; ps.dataset.h = sh; }
 }
 const act = tryIt(async a => {
   if (a === 'kill' && !await confirmDlg('Force close the server?', 'This closes it immediately without saving. Only use it if the server is stuck.', 'Force close', 'stop')) return;
@@ -133,27 +175,68 @@ function refresh(full) {
 }
 function renderTab() {
   const m = $('#main'); if (!m) return; document.body.classList.remove('fit');
-  ({ overview: tabOverview, console: tabConsole, players: tabPlayers, backups: tabBackups, updates: tabUpdates, health: tabHealth, files: tabFiles, settings: tabSettings })[S.tab || 'overview'](m);
+  ({ overview: tabOverview, console: tabConsole, players: tabPlayers, mods: tabMods, backups: tabBackups, updates: tabUpdates, health: tabHealth, files: tabFiles, settings: tabSettings })[S.tab || 'overview'](m);
   controls();
+}
+
+// ---------------- mods ----------------
+// Every mod with its own logo and a few of its items, read from the mod files. Switch mods off/on.
+async function tabMods(m) {
+  m.innerHTML = `<div class="head2"><h2>${ic('star', '🧩', 'h')}Mods</h2><span class="mute" id="mcount">Loading…</span></div>
+    <div class="row" style="margin:6px 0 14px"><input id="mfind" placeholder="Search mods" style="flex:1 1 220px"><label class="chk" style="margin:0"><input type="checkbox" id="moff">Only switched off</label></div>
+    <div class="modgrid" id="mgrid"><p class="empty">Reading your mod files…</p></div>`;
+  let j; try { j = await api('GET', `/api/servers/${S.cur}/mods`); } catch (e) { $('#mgrid').innerHTML = `<p class="empty">${esc(e.message)}</p>`; return; }
+  if (S.tab !== 'mods') return;
+  const pic = (f, n) => `/api/servers/${S.cur}/mods/pic?f=${encodeURIComponent(f)}&n=${n}`;
+  const draw = () => {
+    const q = $('#mfind').value.trim().toLowerCase(), only = $('#moff').checked;
+    const list = j.mods.filter(x => (!q || `${x.name} ${x.id} ${x.file}`.toLowerCase().includes(q)) && (!only || !x.enabled));
+    const off = j.mods.filter(x => !x.enabled).length;
+    $('#mcount').textContent = `${j.mods.length} mod${j.mods.length === 1 ? '' : 's'}${off ? ` · ${off} switched off` : ''}${q || only ? ` · showing ${list.length}` : ''}`;
+    $('#mgrid').innerHTML = list.slice(0, 400).map(x => `<div class="mod ${x.enabled ? '' : 'off'}">
+      <div class="mlogo">${x.logo ? `<img src="${pic(x.file, -1)}" alt="" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'mfall',textContent:'${esc(x.name[0] || '?').replace(/'/g, '')}'}))">` : x.pics ? `<img class="px" src="${pic(x.file, 0)}" alt="" loading="lazy">` : `<span class="mfall">${esc((x.name || '?')[0])}</span>`}</div>
+      <div class="mbody"><b title="${esc(x.file)}">${esc(x.name)}</b><div class="mute" style="font-size:12px">${esc(x.version || '')}${x.authors ? ` · ${esc(String(x.authors).slice(0, 40))}` : ''}</div>
+        <div class="mpics">${Array.from({ length: Math.min(x.pics, 6) }, (_, i) => `<img class="px" src="${pic(x.file, i)}" alt="" loading="lazy" onerror="this.remove()">`).join('')}</div></div>
+      <button class="sm ${x.enabled ? 'ghost' : 'go'}" data-mod="${esc(x.file)}" data-on="${x.enabled ? 1 : 0}" ${j.running ? 'disabled title="Stop the server to switch mods on or off"' : ''}>${x.enabled ? 'Switch off' : 'Switch on'}</button></div>`).join('') || '<p class="empty">No mods match.</p>';
+    $$('[data-mod]').forEach(b => b.onclick = tryIt(async () => {
+      const on = b.dataset.on === '1';
+      if (on && !await confirmDlg(`Switch off ${b.dataset.mod}?`, 'It is moved to the mods-disabled folder, so you can switch it back on any time. Other mods that need it may stop the server from starting.', 'Switch off', 'stop')) return;
+      await api('POST', `/api/servers/${S.cur}/${on ? 'disable' : 'enable'}-mod`, { file: b.dataset.mod });
+      toast(on ? 'Switched off' : 'Switched on'); tabMods(m);
+    }));
+  };
+  $('#mfind').oninput = draw; $('#moff').onchange = draw; draw();
+  if (j.running) $('#mcount').insertAdjacentHTML('afterend', '<span class="mute" style="font-size:13px">Stop the server to switch mods on or off.</span>');
 }
 
 // ---------------- overview ----------------
 function tabOverview(m) {
-  m.innerHTML = `<div id="crashban"></div><div class="tiles" id="tiles">${['players', 'tps', 'ram', 'cpu'].map(k => `<div class="tile" data-k="${k}"><div class="k"></div><div class="v"></div><div class="d"></div><svg aria-hidden="true"></svg><div class="tip"></div></div>`).join('')}</div>
+  m.innerHTML = `${bannerHtml()}<div id="crashban"></div><div class="tiles" id="tiles">${['players', 'tps', 'ram', 'cpu'].map(k => `<div class="tile" data-k="${k}"><div class="k"></div><div class="v"></div><div class="d"></div><svg aria-hidden="true"></svg><div class="tip"></div></div>`).join('')}</div>
   <p class="mute" style="font-size:13px;margin:6px 2px 18px">Charts show the last hour. Hover or tap a chart to read a value.</p>
   <div class="two"><div><div class="head2"><h2>Live console</h2><button class="sm ghost" data-goto="console">Full console</button></div>${termHtml('mini', 'small')}</div>
-  <div class="stack"><div class="card"><h3>Quick actions</h3><div class="row">${QUICK.map((q, i) => `<button class="sm" data-q="${i}">${q[0]}</button>`).join('')}</div>
-    <form class="row" id="sayf" style="margin-top:12px"><input id="say" placeholder="Message to all players" style="flex:1 1 180px"><button class="sm go">Send</button></form></div>
-    <div class="card"><h3>This computer</h3><div id="sys"></div></div></div></div>`;
+  <div class="stack"><div class="card"><h3>${ic('furnace', '🖥️', 'h')}This computer</h3><div id="sys"></div></div>
+    <div class="card"><h3>${ic('map', '🗺️', 'h')}Join</h3><p style="margin:0">${esc(cur().address || S.joinAddr || 'Set the join address in Dashboard settings → Discord.')}</p></div></div></div>`;
+  fillBanner();
   bindTerm('mini'); fillLog($('#mini')); crashBanner();
   $$('[data-goto]').forEach(b => b.onclick = () => $(`[data-tab=${b.dataset.goto}]`).click());
-  $$('[data-q]').forEach(b => b.onclick = () => send(QUICK[b.dataset.q][1]));
-  $('#sayf').onsubmit = e => { e.preventDefault(); const v = $('#say').value.trim(); if (v) { send('say ' + v); $('#say').value = ''; } };
   $$('.tile svg').forEach(svg => { svg.onpointermove = e => tipAt(svg, e); svg.onpointerleave = () => svg.nextElementSibling.style.display = 'none'; });
   updateTiles();
 }
-const QUICK = [['Save world', 'save-all'], ['Make it day', 'time set day'], ['Clear weather', 'weather clear'], ['Who is online', 'list'], ['Clear dropped items', 'kill @e[type=item]']];
+const QUICK = [['Save world', 'save-all', 'book', '💾'], ['Make it day', 'time set day', 'clock', '☀️'], ['Clear weather', 'weather clear', 'water', '🌤️'], ['Who is online', 'list', 'spyglass', '🔭'], ['Clear dropped items', 'kill @e[type=item]', 'lava', '🧹']];
 const SERIES = { players: 'players', tps: 'tps', ram: 'ram', cpu: 'cpu' };
+// The overview banner: the server's name over a strip of grass and dirt, with items from its mods
+function bannerHtml() {
+  const s = cur();
+  return `<div class="banner-mc"><div class="bn-items" id="bnitems"></div><div class="bn-text"><h1>${esc(s.name)}</h1><div>${esc(s.loader || '')}</div></div></div>`;
+}
+async function fillBanner() {
+  const box = $('#bnitems'); if (!box) return;
+  let pics = [];
+  try { const j = await api('GET', `/api/servers/${S.cur}/mods`); for (const m of j.mods) for (let i = 0; i < Math.min(m.pics, 2); i++) pics.push(`/api/servers/${S.cur}/mods/pic?f=${encodeURIComponent(m.file)}&n=${i}`); S.modsCache = j; } catch {}
+  for (const k of ['diamond', 'emerald', 'pickaxe', 'apple', 'pearl', 'redstone', 'gold', 'star', 'torch', 'bread', 'sword', 'clock']) { const u = artUrl(k); if (u) pics.push(u); }
+  pics = pics.sort(() => Math.random() - .5).slice(0, 14); if (!$('#bnitems')) return;
+  box.innerHTML = pics.map((u, i) => `<img class="px" src="${u}" alt="" aria-hidden="true" onerror="this.remove()" style="left:${(30 + i * 4.8 + Math.random() * 2).toFixed(1)}%;top:${(6 + Math.random() * 30).toFixed(0)}%;--r:${(Math.random() * 30 - 15).toFixed(0)}deg;--d:${(i * 0.37).toFixed(2)}s">`).join('');
+}
 function crashBanner() {
   const b = $('#crashban'); if (!b) return; const c = S.status?.crash;
   const html = c ? `<div class="card banner bad"><div class="grow"><b>The server crashed ${esc(fmtDate(c.at))}</b><div>${esc(c.summary || 'No known cause found. See Health & problems.')}</div></div><button class="sm" data-goto="health">See why and fix</button></div>` : '';
@@ -280,7 +363,7 @@ function drawWl(w) {
   const o = $('#wllist'); if (!o) return;
   $('#wlstate').innerHTML = w.enabled ? '<span class="ok" style="font-size:14px;font-weight:700">On</span>' : '<span class="warnc" style="font-size:14px;font-weight:700">Off: anyone can join</span>';
   const l = [...w.list].sort((a, b) => a.name.localeCompare(b.name));
-  o.innerHTML = l.length ? l.map(e => `<div><span class="face" style="background:${hue(e.name)}">${esc(e.name[0].toUpperCase())}</span><b class="grow">${esc(e.name)}</b><button class="sm ghost" data-wlrm="${esc(e.name)}">Remove</button></div>`).join('') : '<p class="empty">Nobody on the whitelist yet.</p>';
+  o.innerHTML = l.length ? l.map(e => `<div>${headImg(e.name, 'lg')}<b class="grow">${esc(e.name)}</b><button class="sm ghost" data-wlrm="${esc(e.name)}">Remove</button></div>`).join('') : '<p class="empty">Nobody on the whitelist yet.</p>';
   $$('[data-wlrm]').forEach(b => b.onclick = tryIt(async () => { if (!await confirmDlg(`Remove ${b.dataset.wlrm}?`, `${b.dataset.wlrm} won't be able to join this server while the whitelist is on.`, 'Remove', 'stop')) return; drawWl({ ...w, ...(await api('DELETE', `/api/servers/${S.cur}/whitelist?name=${encodeURIComponent(b.dataset.wlrm)}`)) }); toast('Removed'); }));
 }
 const loadSignups = tryIt(async () => drawSignups(await api('GET', '/api/signups')));
@@ -289,7 +372,7 @@ function drawSignups(j) {
   const pend = j.list.filter(x => x.status === 'pending'), done = j.list.filter(x => x.status !== 'pending').slice(0, 15);
   $('#sucount').textContent = pend.length ? `${pend.length} waiting` : '';
   $('#sumode').innerHTML = j.mode === 'off' ? 'Sign-ups are <b>off</b>. Turn them on in Dashboard settings → Discord bot.' : `Players type <code>/signup their-minecraft-name</code> in Discord. ${j.mode === 'auto' ? 'They get in <b>automatically</b>.' : 'You approve each one here or with <code>/whitelist requests</code>.'}${j.botOnline ? '' : ' <span class="warnc">The Discord bot is not online.</span>'}`;
-  const row = (x, act) => `<div><span class="face" style="background:${hue(x.mcName)}">${esc(x.mcName[0].toUpperCase())}</span><span class="grow"><b>${esc(x.mcName)}</b><div class="mute" style="font-size:13px">Discord: ${esc(x.discordName)} · ${esc(fmtDate(x.at))}${x.decidedBy ? ` · ${esc(x.status)} by ${esc(x.decidedBy)}` : ''}</div></span>${act}</div>`;
+  const row = (x, act) => `<div>${headImg(x.mcName, 'lg')}<span class="grow"><b>${esc(x.mcName)}</b><div class="mute" style="font-size:13px">Discord: ${esc(x.discordName)} · ${esc(fmtDate(x.at))}${x.decidedBy ? ` · ${esc(x.status)} by ${esc(x.decidedBy)}` : ''}</div></span>${act}</div>`;
   o.innerHTML = (pend.length ? pend.map(x => row(x, `<button class="sm go" data-su="approve:${esc(x.id)}">Approve</button><button class="sm ghost" data-su="deny:${esc(x.id)}">Deny</button>`)).join('') : '<p class="empty">No requests waiting.</p>')
     + (done.length ? `<h3 style="margin-top:14px">Recent</h3>${done.map(x => row(x, `<span class="${x.status === 'approved' ? 'ok' : 'badc'}" style="font-size:13px;font-weight:700">${esc(x.status)}</span>`)).join('')}` : '');
   $$('[data-su]').forEach(b => b.onclick = tryIt(async () => { const [what, id] = b.dataset.su.split(':'); b.disabled = true; drawSignups({ ...j, list: (await api('POST', `/api/signups/${id}/${what}`)).list }); toast(what === 'approve' ? 'Approved. They were added to the whitelist and sent a DM.' : 'Denied'); loadWhitelist(); }));
@@ -302,7 +385,7 @@ const playerAct = tryIt(async (a, n) => {
 function renderOnline() {
   const o = $('#online'); if (!o) return; const st = S.status || {}, p = st.players || [];
   $('#pcount').textContent = st.state === 'running' ? `${p.length}${st.maxPlayers ? ' of ' + st.maxPlayers : ''}` : 'Server offline';
-  o.innerHTML = p.length ? p.map(n => `<div><span class="face" style="background:${hue(n)}">${esc(n[0].toUpperCase())}</span><b class="grow">${esc(n)}</b>
+  o.innerHTML = p.length ? p.map(n => `<div>${headImg(n, 'lg')}<b class="grow">${esc(n)}</b>
     <button class="sm" data-pl="${esc(n)}" data-i="0">Op</button><button class="sm" data-pl="${esc(n)}" data-i="4">Kick</button><button class="sm" data-pl="${esc(n)}" data-i="5">Ban</button></div>`).join('')
     : `<p class="empty">${st.state === 'running' ? 'Nobody is online right now.' : 'Start the server to see who is playing.'}</p>`;
   $$('[data-pl]').forEach(b => b.onclick = () => playerAct(PACT[b.dataset.i], b.dataset.pl));
@@ -561,10 +644,17 @@ function drawCU(c) {
   $('#cuinstall') && ($('#cuinstall').onclick = tryIt(async () => { if (!await confirmDlg('Update the Server Console now?', 'Running servers will be stopped cleanly and started again after the update. Players get a 1-minute warning.', 'Update now', 'go')) return; await api('POST', '/api/console-update/install'); drawCU({ ...c, job: { phase: 'working', log: [] } }); }));
   $('#cuundo') && ($('#cuundo').onclick = tryIt(async () => { if (!await confirmDlg('Undo the last console update?', 'The files from before the update are put back and the console restarts. Running servers are stopped and started again.', 'Undo', 'stop')) return; await api('POST', '/api/console-update/undo'); drawCU({ ...c, job: { phase: 'restarting', log: [] } }); }));
 }
+// the settings page's section list on the left, made from the cards' headings
+function settingsNav() {
+  const ICON = { 'Open it from your phone': ['compass', '📱'], 'Discord': ['bell', '💬'], 'Discord bot': ['name_tag', '🤖'], 'Discord bot (commands)': ['name_tag', '🤖'], 'Public alerts': ['bell', '📣'], 'Game pictures': ['map', '🖼️'], 'Console updates': ['experience', '✨'], 'Daily summary': ['clock', '📊'], 'CurseForge downloads (optional)': ['emerald', '⬇️'], 'Activity': ['book', '📜'], 'Change password': ['iron', '🔒'] };
+  const links = $$('main .card > h2, main .card > .head2 > h2').map((h, i) => { const card = h.closest('.card'); card.id = card.id || 'sec' + i; const t = h.textContent.trim(), k = ICON[t] || ['paper', '•']; return `<a href="#${card.id}">${ic(k[0], k[1])}<span>${esc(t.replace(' (optional)', ''))}</span></a>`; });
+  $('#setlinks').innerHTML = links.join('');
+  $$('#setlinks a').forEach(a => a.onclick = e => { e.preventDefault(); document.getElementById(a.getAttribute('href').slice(1)).scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+}
 async function renderGlobal() {
   if (S.es) { S.es.close(); S.es = null; }
   const j = await api('GET', '/api/settings'), ts = j.nets.find(n => n.tailscale), lan = j.nets.filter(n => !n.tailscale);
-  app.innerHTML = `${topBar()}<main class="stack"><div class="row"><button class="ghost sm" id="back">← Back to server</button></div><h1>Dashboard settings</h1>
+  app.innerHTML = `${topBar()}<div class="setwrap"><nav class="side setnav" aria-label="Settings sections"><div class="srvcard"><span class="srvicon">${ic('crafting', '⚙️')}</span><div class="grow"><b>Dashboard settings</b><div class="sub">For the whole console</div></div></div><div id="setlinks" class="nav"></div><button class="ghost sm" id="back" style="margin-top:10px;color:#fff;border-color:#ffffff40;width:100%">← Back to server</button></nav><main class="stack"><h1>Dashboard settings</h1>
   <div class="card stack"><h2>Open it from your phone</h2>
     <div class="list">${lan.map(n => `<div><span class="grow"><b>At home (same Wi-Fi)</b><div class="mute" style="font-size:13px">${esc(n.name)}</div></span><code>http://${esc(n.ip)}:${j.port}</code></div>`).join('')}
     <div><span class="grow"><b>From anywhere (Tailscale)</b><div class="mute" style="font-size:13px">${ts ? 'Tailscale is running on this PC.' : 'Not set up yet.'}</div></span>${ts ? `<code>http://${esc(ts.ip)}:${j.port}</code>` : ''}</div></div>
@@ -582,6 +672,11 @@ async function renderGlobal() {
     <label>Warn me when free disk space drops below (GB)<input id="minfree" type="number" min="1" value="${esc(j.health?.minFreeGB ?? 20)}"></label>
     <div class="grid">${EVENTS.map(([k, n]) => `<label class="chk"><input type="checkbox" data-ev="${k}" ${j.discord.events?.[k] ? 'checked' : ''}>${n}</label>`).join('')}</div>
     <div class="row"><button class="go">Save</button><button type="button" id="wtest">Send test message</button></div></form>
+  <form class="card stack" id="artf"><h2>Game pictures</h2>
+    <p class="mute">The icons and textures on this page come from the Minecraft game installed on this PC and from your servers' mod files. They're only shown here, never copied anywhere.</p>
+    <p>${j.art && S.art && S.art.game ? `✅ Using <code>${esc(S.art.game)}</code>` : '⚠️ The Minecraft game file wasn\'t found, so simple icons are used instead.'}</p>
+    <label>Minecraft game file (optional)<input id="gamejar" value="${esc((j.art || {}).gameJar || '')}" placeholder="Found automatically. Or e.g. C:\\Users\\you\\curseforge\\minecraft\\Install\\versions\\1.21.1\\1.21.1.jar"><span class="hint">Only needed if it isn't found. CurseForge keeps it in <code>curseforge\\minecraft\\Install\\versions\\1.21.1</code>; the normal launcher in <code>%APPDATA%\\.minecraft\\versions\\1.21.1</code>.</span></label>
+    <div class="row"><button class="go">Save</button></div></form>
   <form class="card stack" id="cuf"><div class="head2"><h2>Console updates</h2><span class="mute" style="font-size:14px" id="cuver"></span></div>
     <p class="mute">Gets new versions of the Server Console from GitHub, downloading only the files that changed. Your settings, servers and backups are never touched.</p>
     <div id="custate" class="mute">Checking…</div>
@@ -618,12 +713,14 @@ async function renderGlobal() {
   </form>
   <div class="card"><div class="head2"><h2>Activity</h2><button class="sm ghost" id="actr">Refresh</button></div><p class="mute" style="font-size:13px">Who started, stopped, backed up or changed things, from this page or Discord.</p><div class="list" id="actl"><p class="empty">Loading…</p></div></div>
   <form class="card stack" id="pwf"><h2>Change password</h2><div class="grid"><label>Current password<input type="password" id="op" autocomplete="current-password" required></label><label>New password<input type="password" id="np" autocomplete="new-password" minlength="6" required></label></div><div><button class="go">Change password</button></div><p class="mute" style="font-size:13px">This logs out every other device.</p></form>
-  <p class="mute" style="text-align:center;font-size:13px">Server Console ${esc(j.version || '')}</p></main>`;
+  <p class="mute" style="text-align:center;font-size:13px">Server Console ${esc(j.version || '')}</p></main></div>`;
   bindTop();
   $('#back').onclick = () => S.servers.length ? openServer(S.cur || S.servers[0].id) : renderWizard();
   $('#dset').onsubmit = tryIt(async e => { e.preventDefault(); const events = {}, publicEvents = {}; $$('[data-ev]').forEach(c => events[c.dataset.ev] = c.checked); $$('[data-pev]').forEach(c => publicEvents[c.dataset.pev] = c.checked);
     await api('PUT', '/api/settings', { discord: { webhook: $('#wh').value, statusWebhook: $('#swh').value, publicWebhook: $('#pwh').value, publicEvents, address: $('#addr').value, liveStatus: $('#live').checked, events }, health: { minFreeGB: +$('#minfree').value } }); toast('Discord settings saved'); });
   $('#wtest').onclick = tryIt(async () => { const w = $('#wh').value || $('#swh').value; if (!w) throw new Error('Paste a webhook URL first.'); await api('POST', '/api/discord-test', { webhook: w }); toast('Test message sent. Check your Discord channel.'); });
+  $('#artf').onsubmit = tryIt(async e => { e.preventDefault(); await api('PUT', '/api/settings', { art: { gameJar: $('#gamejar').value } }); await loadArt(); toast(S.artV.size ? 'Game pictures found' : 'Saved'); renderGlobal(); });
+  settingsNav();
   $('#cuf').onsubmit = tryIt(async e => { e.preventDefault(); await api('PUT', '/api/settings', { selfUpdate: { mode: $('#cumode').value, time: $('#cutime').value } }); toast('Saved'); });
   $('#cucheck').onclick = tryIt(async () => { $('#custate').textContent = 'Checking GitHub…'; await api('POST', '/api/console-update/check'); drawCU(await api('GET', '/api/console-update')); });
   api('GET', '/api/console-update').then(drawCU).catch(e => { $('#custate').textContent = e.message; });

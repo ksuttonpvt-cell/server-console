@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.0.0 — the new look
+
+A new layout and real Minecraft artwork. Nothing about how your servers run has changed.
+
+- **Three columns:** sections on the left (with item icons), the page in the middle, and a
+  control panel on the right with Start / Stop / Restart, who's online (with their skin faces),
+  speed, memory and CPU, and the quick actions. On a phone: sections, then Start / Stop, then
+  the page.
+- **Real artwork from your own game files:** vanilla textures and items are read from the
+  Minecraft game installed on this PC (found automatically for CurseForge and the normal
+  launcher, or set it in Dashboard settings → Game pictures); mod logos and items are read from
+  each server's mods folder. They're only shown on this page, never copied or uploaded. Without
+  the game file, simple icons are used.
+- **Dirt-and-grass top bar, deepslate side bar, stone control panel**, and an Overview banner
+  with items from your server's mods.
+- **New Mods page:** every mod with its logo, version, author and a few of its items; search;
+  switch mods off and on (moved here from Health & problems, where crash fixes still offer it).
+- **Player faces** next to names: online now, Players, whitelist and sign-ups.
+- **Dashboard settings** have a section list on the left.
+- **Simpler:** quick actions and "say" live in the control panel on every page, not just the
+  Overview; the server's folder path moved to a tooltip.
+
 ## 1.8.1 — bug fixes
 
 - **Backups made while the server was running were empty on Windows and marked "damaged".**

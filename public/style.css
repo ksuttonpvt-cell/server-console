@@ -148,3 +148,112 @@ fieldset.idle legend{font-weight:700;padding:0 6px}
 
 .logo .ver{font:600 12px/1 inherit;color:#f5ede2b3;background:#ffffff1a;border-radius:999px;padding:4px 8px;margin-left:10px;vertical-align:middle;letter-spacing:.02em}
 .logo .upd{margin-left:8px;min-height:28px;padding:4px 10px;font-size:13px;background:#8ef06a;color:#173b0b;border:0}
+
+/* ===================== 2.0 layout: side bar | page | control panel ===================== */
+:root{--side:#1d1f1d;--sideInk:#e9ecdf}
+img.px,.px{image-rendering:pixelated;image-rendering:crisp-edges}
+.emo{display:inline-block;width:1.25em;text-align:center;line-height:1}
+button img.px,button .emo{width:22px;height:22px;margin-right:6px;flex:none}
+button.sm img.px,button.sm .emo{width:18px;height:18px;margin-right:5px}
+h2 img.px,h3 img.px,h2 .emo.h,h3 .emo.h{width:24px;height:24px;vertical-align:-4px;margin-right:8px}
+h3 img.px{width:20px;height:20px;vertical-align:-3px}
+
+/* top bar: dirt texture with a strip of grass along the bottom */
+.top{background:linear-gradient(#0000008c,#000000a6),var(--t-dirt,none) var(--dirt2);background-size:auto,64px;image-rendering:pixelated;border-bottom:0;padding-bottom:16px}
+.top::after{content:"";position:absolute;left:0;right:0;bottom:0;height:8px;background:var(--t-grass_top,none) var(--grass);background-size:32px;image-rendering:pixelated;box-shadow:0 2px 0 #0003}
+.top{position:sticky}
+.top .logo i{background:var(--t-grass_side,none),linear-gradient(#5fae36 0 38%,#7a5232 38%);background-size:cover;image-rendering:pixelated;border-radius:2px}
+.top select,.top button{background:#ffffff1f;color:#fff;border-color:#ffffff30}
+
+.layout{display:grid;grid-template-columns:236px minmax(0,1fr) 300px;gap:20px;max-width:1680px;margin:0 auto;padding:18px max(14px,2vw) 40px;align-items:start}
+.layout>main{max-width:none;margin:0;padding:0}
+
+/* left: sections, on deepslate */
+.side{position:sticky;top:84px;background:linear-gradient(#000000a8,#000000c0),var(--t-deepslate,none) var(--side);background-size:auto,64px;image-rendering:pixelated;color:var(--sideInk);border-radius:12px;padding:12px;box-shadow:0 4px 0 #0003}
+.side *{image-rendering:auto}
+.srvcard{display:flex;gap:10px;align-items:center;padding:6px 6px 12px;border-bottom:1px solid #ffffff1f;margin-bottom:8px}
+.srvcard b{display:block;font-size:16px;line-height:1.2;overflow-wrap:anywhere}
+.srvcard .sub{font-size:12px;color:#c9cfc0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.srvicon img.px,.srvicon .emo{width:40px;height:40px;display:block;font-size:30px;filter:drop-shadow(0 2px 0 #0006)}
+.nav{display:flex;flex-direction:column;gap:2px}
+.nav button{justify-content:flex-start;background:transparent;color:var(--sideInk);min-height:42px;border:0;border-radius:8px;font-size:15px;text-align:left;padding:6px 10px}
+.nav button img.px,.nav button .emo{width:24px;height:24px;margin-right:10px;font-size:19px}
+.nav button:hover{background:#ffffff14}
+.nav button[aria-selected=true]{background:linear-gradient(#00000059,#00000059),var(--t-planks,none) #6b4f2a;background-size:auto,48px;color:#fff;box-shadow:inset 0 -3px 0 #0005,0 0 0 2px #ffffff26}
+
+/* right: controls and numbers */
+.panel{position:sticky;top:84px;display:flex;flex-direction:column;gap:14px}
+.pcard{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px}
+.pcard h3{font-size:15px;margin-bottom:10px;display:flex;align-items:center}
+.pcard.status{background:linear-gradient(#00000080,#0000009e),var(--t-stone,none) #3c3f3c;background-size:auto,64px;image-rendering:pixelated;color:#fff;border:0;box-shadow:0 4px 0 #0003}
+.pcard.status *{image-rendering:auto}
+.pstate{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+.pstate img.big,.pstate .emo.big{width:36px;height:36px;font-size:28px;image-rendering:pixelated;filter:drop-shadow(0 2px 0 #0008)}
+.pstate .pill{background:#00000059;color:#fff}
+.ctl{display:flex;flex-direction:column;gap:8px}
+.ctl button{width:100%}
+.ctl button.ghost{color:#fff;border-color:#ffffff4d}
+.ctl button.big{min-height:52px;font-size:17px}
+.pplayers{display:flex;flex-direction:column;gap:6px;max-height:280px;overflow:auto}
+.pl{display:flex;align-items:center;gap:10px;font-weight:600}
+.head{position:relative;width:28px;height:28px;border-radius:4px;display:inline-grid;place-items:center;color:#fff;font:800 14px Archivo;flex:none;overflow:hidden;box-shadow:0 2px 0 #0003}
+.head img{position:absolute;inset:0;width:100%;height:100%;image-rendering:pixelated}
+.pst+.pst{margin-top:10px}
+.pst span{font-size:13px;color:var(--mute)}
+.pst b{font-size:14px}
+.qa{display:grid;grid-template-columns:1fr;gap:6px}
+.qa button{justify-content:flex-start}
+
+/* overview banner: grass on dirt with items from the mods */
+.banner-mc{position:relative;height:150px;border-radius:12px;overflow:hidden;margin-bottom:16px;background:var(--t-grass_top,none) var(--grass);background-size:48px;image-rendering:pixelated;box-shadow:0 4px 0 #0003}
+.banner-mc::before{content:"";position:absolute;left:0;right:0;bottom:0;height:62%;background:var(--t-grass_side,none) 0 0/48px repeat-x,var(--t-dirt,none) 0 48px/48px,#7a5232;image-rendering:pixelated}
+.banner-mc::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,#000000b3,#00000040 55%,#0000)}
+.bn-text{position:absolute;left:22px;bottom:18px;z-index:2;color:#fff;text-shadow:0 3px 0 #0009}
+.bn-text h1{font-size:clamp(24px,3.4vw,38px)}
+.bn-text div{font-size:14px;opacity:.9}
+.bn-items{position:absolute;inset:0;z-index:1}
+.bn-items img{position:absolute;width:40px;height:40px;transform:rotate(var(--r));filter:drop-shadow(0 4px 0 #0007);animation:bob 4s ease-in-out infinite;animation-delay:var(--d)}
+@keyframes bob{50%{translate:0 -6px}}
+
+/* mods gallery */
+.modgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:12px}
+.mod{display:flex;gap:12px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.mod.off{opacity:.62}
+.mod.off .mlogo{filter:grayscale(1)}
+.mlogo{width:56px;height:56px;flex:none;display:grid;place-items:center;border-radius:8px;background:light-dark(#eef1ea,#1f261e);overflow:hidden}
+.mlogo img{max-width:100%;max-height:100%;object-fit:contain}
+.mlogo img.px{width:40px;height:40px}
+.mfall{font:800 24px Archivo;color:var(--mute)}
+.mbody{flex:1}
+.mbody b{display:block;line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mpics{display:flex;gap:3px;margin-top:5px;min-height:20px}
+.mpics img{width:20px;height:20px}
+.mod>button{flex:none}
+
+/* settings page: sections listed on the left */
+.setwrap{display:grid;grid-template-columns:220px minmax(0,1fr);gap:20px;max-width:1300px;margin:0 auto;padding:18px max(14px,2vw) 40px;align-items:start}
+.setwrap>main{max-width:none;margin:0;padding:0}
+.setnav{position:sticky;top:84px}
+.setnav a{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;color:var(--sideInk);text-decoration:none;font-weight:600;font-size:15px}
+.setnav a:hover{background:#ffffff14}
+
+/* smaller screens: control panel moves above the page, then the side bar becomes a row of tabs */
+@media(max-width:1280px){.layout{grid-template-columns:220px minmax(0,1fr)}.panel{grid-column:2;grid-row:1;position:static;display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}.layout>main{grid-column:2}.side{grid-row:1/span 2}}
+@media(max-width:860px){.layout,.setwrap{grid-template-columns:minmax(0,1fr)}.side,.setnav{position:static;grid-row:auto}.nav{flex-direction:row;overflow-x:auto}.nav button{flex:none}.nav button span{white-space:nowrap}.panel{grid-column:1}.layout>main{grid-column:1}}
+@media(prefers-reduced-motion:reduce){.bn-items img{animation:none}}
+/* grass-top is grey in the game files (Minecraft colours it by biome): tint it */
+.top::after{background-color:#7cbd4b;background-blend-mode:multiply}
+.banner-mc{background-color:#7cbd4b;background-blend-mode:multiply}
+.layout .tiles{grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}
+
+.setnav .nav a img.px,.setnav .nav a .emo{width:22px;height:22px}
+.setwrap main .card{scroll-margin-top:96px}
+/* phones: section tabs, then start/stop, then the page, then players / numbers / quick actions */
+@media(max-width:860px){
+  .layout{display:flex;flex-direction:column;gap:14px;align-items:stretch}
+  .panel{display:contents}
+  .side{order:1}.pcard.status{order:2}.layout>main{order:3;width:100%}.panel>.pcard:not(.status){order:4}
+  .ctl{flex-direction:row;flex-wrap:wrap}.ctl button{flex:1 1 140px;width:auto}
+  .srvcard{padding-bottom:8px}
+}
+.head.lg{width:36px;height:36px;font-size:17px;margin-right:4px}

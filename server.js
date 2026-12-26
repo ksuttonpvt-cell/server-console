@@ -11,6 +11,7 @@ const { DayStats, summaryEmbed } = require('./lib/stats');
 const { SelfUpdater } = require('./lib/selfupdate');
 const { HostChild } = require('./lib/host');
 const winstats = require('./lib/winstats');
+const art = require('./lib/art');
 const { Sleeper, wakePolicy, serverIcon } = require('./lib/sleeper');
 const IDLE_UNIT = Number(process.env.MCD_IDLE_UNIT_MS) || 60000;     // one minute (tests make it shorter)
 const IDLE_DEFAULTS = { memSaver: false, trimMinutes: 10, sleep: false, sleepMinutes: 30 };
@@ -55,6 +56,8 @@ cfg.curseforgeKey = cfg.curseforgeKey || '';
 cfg.signup = { mode: 'approve', roleId: '', playerRoleId: '', ...(cfg.signup || {}) };
 // the daily summary post: on by default, at 9:00 in the morning (this PC's time)
 cfg.summary = { enabled: true, time: '09:00', lastSent: null, ...(cfg.summary || {}) };
+// where the Minecraft game is installed, for vanilla pictures on the page (found automatically if blank)
+cfg.art = { gameJar: '', ...(cfg.art || {}) };
 // updates of the console itself from GitHub: 'notify' (tell me, I click Update), 'auto' (install at the set time when nobody is playing) or 'off'
 cfg.selfUpdate = { mode: 'notify', time: '04:00', notified: null, ...(cfg.selfUpdate || {}) };
 let saveT = null;
@@ -1312,7 +1315,7 @@ R('PUT', '/api/servers/(\\w+)/files', async (req, res, url, [id]) => {
 R('GET', '/api/settings', async (req, res) => {
   const nets = []; for (const [n, list] of Object.entries(os.networkInterfaces())) for (const a of list || []) if (a.family === 'IPv4' && !a.internal) nets.push({ name: n, ip: a.address, tailscale: /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(a.address) });
   json(res, 200, { version: VERSION, discord: cfg.discord, health: cfg.health, eventKeys: EVENT_KEYS, port: PORT, nets, host: os.hostname(),
-    bot: { hasToken: !!cfg.bot.token, adminRoleId: cfg.bot.adminRoleId, ...(bot ? bot.info() : { state: 'off' }) }, hasCfKey: !!cfg.curseforgeKey, signup: cfg.signup, summary: cfg.summary, selfUpdate: { mode: cfg.selfUpdate.mode, time: cfg.selfUpdate.time } });
+    bot: { hasToken: !!cfg.bot.token, adminRoleId: cfg.bot.adminRoleId, ...(bot ? bot.info() : { state: 'off' }) }, hasCfKey: !!cfg.curseforgeKey, signup: cfg.signup, summary: cfg.summary, selfUpdate: { mode: cfg.selfUpdate.mode, time: cfg.selfUpdate.time }, art: cfg.art });
 });
 R('PUT', '/api/settings', async (req, res) => {
   const b = await body(req);
@@ -1331,6 +1334,11 @@ R('PUT', '/api/settings', async (req, res) => {
     const k = String(b.curseforgeKey || '').trim();
     if (k && !/^\$2[aby]\$\d\d\$[./\w]{40,}$|^[\w.\-$/]{30,}$/.test(k)) throw new Error("That doesn't look like a CurseForge API key. Copy it from console.curseforge.com → API keys.");
     if (k || b.removeCfKey) { cfg.curseforgeKey = b.removeCfKey ? '' : k; activity.add({ who: webWho(req), action: b.removeCfKey ? 'remove CurseForge key' : 'set CurseForge key' }); }
+  }
+  if (b.art) {
+    const g = String(b.art.gameJar || '').trim();
+    if (g && (!/\.jar$/i.test(g) || !exists(g))) throw new Error("That game file wasn't found. It's usually in your CurseForge folder: curseforge\\minecraft\\Install\\versions\\1.21.1\\1.21.1.jar");
+    cfg.art = { ...cfg.art, gameJar: g }; vanilla = null; pngCache.clear();
   }
   if (b.selfUpdate) {
     const mode = ['notify', 'auto', 'off'].includes(b.selfUpdate.mode) ? b.selfUpdate.mode : cfg.selfUpdate.mode, time = String(b.selfUpdate.time || cfg.selfUpdate.time);
@@ -1425,6 +1433,63 @@ R('POST', '/api/console-update/undo', async (req, res) => {
 R('POST', '/api/summary/send', async (req, res) => { await sendSummary(webWho(req)); json(res, 200, { ok: true }); });
 R('GET', '/api/summary', async (req, res) => json(res, 200, { servers: [...procs.values()].map(p => ({ id: p.s.id, name: p.s.name, ...p.stats.snapshot() })) }));
 
+// ---------- artwork from the game files on this PC ----------
+// Vanilla pictures come from the Minecraft game the player has installed; mod pictures from each
+// server's mods folder. They're only shown on this page, never copied anywhere else.
+let vanilla = null, vanillaTried = 0;
+function vanillaArt() {
+  const want = cfg.art.gameJar || art.findClientJar([...procs.values()].map(p => p.mcVersion).find(Boolean) || '1.21.1');
+  if (vanilla && vanilla.jar === want) return vanilla;
+  if (!want) { if (Date.now() - vanillaTried > 60000) vanillaTried = Date.now(); return null; }
+  try { vanilla = art.vanillaIndex(want); } catch (e) { vanilla = null; console.log('Game pictures: ' + e.message); }
+  return vanilla;
+}
+const pngCache = new Map();
+function sendPng(res, key, make) {
+  let b = pngCache.get(key);
+  if (b === undefined) { try { b = make(); } catch { b = null; } if (!art.isPng(b)) b = null; pngCache.set(key, b); if (pngCache.size > 3000) pngCache.delete(pngCache.keys().next().value); }
+  if (!b) return json(res, 404, { error: 'No picture' });
+  res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'private, max-age=86400' }); res.end(b);
+}
+const modScans = new Map();
+function modsOf(p) {
+  const c = modScans.get(p.s.id); if (c && Date.now() - c.at < 30000) return c.list;
+  const cacheFile = path.join(DATA, 'art', `${p.s.id}-mods.json`);
+  const on = art.scanMods(path.join(p.dir, 'mods'), cacheFile).map(m => ({ ...m, enabled: true }));
+  const off = art.scanMods(path.join(p.dir, MODS_OFF), cacheFile.replace('.json', '-off.json')).map(m => ({ ...m, enabled: false }));
+  const list = [...on, ...off].sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  modScans.set(p.s.id, { at: Date.now(), list }); return list;
+}
+R('GET', '/api/art', async (req, res) => {
+  const v = vanillaArt();
+  json(res, 200, { game: v ? v.jar : null, gameSetting: cfg.art.gameJar, vanilla: v ? Object.keys(v.have) : [] });
+});
+R('GET', '/api/art/v/(\\w+)', async (req, res, url, [key]) => { const v = vanillaArt(); if (!v || !v.have[key]) return json(res, 404, { error: 'No picture' }); sendPng(res, 'v:' + v.jar + key, () => art.readEntry(v.zip, v.have[key], 1 << 20)); });
+R('GET', '/api/servers/(\\w+)/mods', async (req, res, url, [id]) => {
+  const p = srv(id), list = modsOf(p);
+  json(res, 200, { running: !!p.child, mods: list.map(m => ({ file: m.file, id: m.id, name: m.name, version: m.version, authors: m.authors, enabled: m.enabled, logo: !!m.logo, pics: [...m.items.slice(0, 8), ...m.blocks.slice(0, 4)].length, counts: m.counts })) });
+});
+// one picture from inside a mod: its logo (n = -1) or its n-th item/block picture
+R('GET', '/api/servers/(\\w+)/mods/pic', async (req, res, url, [id]) => {
+  const p = srv(id), f = path.basename(url.searchParams.get('f') || ''), n = +url.searchParams.get('n');
+  const m = modsOf(p).find(x => x.file === f); if (!m) return json(res, 404, { error: 'No such mod' });
+  const pics = [...m.items.slice(0, 8), ...m.blocks.slice(0, 4)], entry = n === -1 ? m.logo : pics[n];
+  if (!entry || !/\.png$/i.test(entry)) return json(res, 404, { error: 'No picture' });
+  const jar = path.join(p.dir, m.enabled ? 'mods' : MODS_OFF, f);
+  sendPng(res, `m:${jar}:${entry}:${m.counts.items}`, () => art.readEntry(art.openZip(jar), entry, 2 << 20));
+});
+// player faces, fetched once a day from a public skin service and kept on this PC
+R('GET', '/api/head/([A-Za-z0-9_]{2,16})', async (req, res, url, [name]) => {
+  const dir = path.join(DATA, 'heads'), f = path.join(dir, name.toLowerCase() + '.png');
+  try { const st = fs.statSync(f); if (Date.now() - st.mtimeMs < 86400000) return sendPng(res, 'h:' + f + st.mtimeMs, () => fs.readFileSync(f)); } catch {}
+  try {
+    const r = await fetch(`${process.env.MCD_HEADS || 'https://mc-heads.net/avatar'}/${name}/64`, { headers: { 'user-agent': 'server-console' }, signal: AbortSignal.timeout(8000) });
+    const b = Buffer.from(await r.arrayBuffer());
+    if (r.ok && art.isPng(b)) { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(f, b); return sendPng(res, 'h:' + f + Date.now(), () => b); }
+  } catch {}
+  try { return sendPng(res, 'h:old:' + f, () => fs.readFileSync(f)); } catch { json(res, 404, { error: 'No picture' }); }
+});
+
 R('GET', '/api/activity', async (req, res) => json(res, 200, { items: activity.recent(300) }));
 R('POST', '/api/discord-test', async (req, res) => { const { webhook } = await body(req); await D.post(webhook || cfg.discord.webhook || cfg.discord.statusWebhook, { username: 'Server Console', embeds: [D.alertEmbed('info', 'Test message', 'Your Server Console can post to this channel.')] }); json(res, 200, { ok: true }); });
 
@@ -1439,13 +1504,13 @@ R('POST', '/api/servers/(\\w+)/disable-mod', async (req, res, url, [id]) => {
   const p = srv(id); if (p.child) throw new Error('Stop the server first.');
   const f = path.basename(String((await body(req)).file || '')); if (!/\.jar$/i.test(f)) throw new Error('Not a mod file.');
   const from = path.join(p.dir, 'mods', f); if (!exists(from)) throw new Error(`${f} is not in the mods folder.`);
-  fs.mkdirSync(path.join(p.dir, MODS_OFF), { recursive: true }); fs.renameSync(from, path.join(p.dir, MODS_OFF, f));
+  fs.mkdirSync(path.join(p.dir, MODS_OFF), { recursive: true }); fs.renameSync(from, path.join(p.dir, MODS_OFF, f)); modScans.delete(p.s.id);
   p.info(`Disabled ${f} (moved to ${MODS_OFF}).`); logAct(webWho(req), 'disable mod', p.s, f); json(res, 200, { ok: true });
 });
 R('POST', '/api/servers/(\\w+)/enable-mod', async (req, res, url, [id]) => {
   const p = srv(id); if (p.child) throw new Error('Stop the server first.');
   const f = path.basename(String((await body(req)).file || '')); const from = path.join(p.dir, MODS_OFF, f); if (!/\.jar$/i.test(f) || !exists(from)) throw new Error('Not found.');
-  fs.renameSync(from, path.join(p.dir, 'mods', f)); p.info(`Enabled ${f} again.`); logAct(webWho(req), 'enable mod', p.s, f); json(res, 200, { ok: true });
+  fs.renameSync(from, path.join(p.dir, 'mods', f)); modScans.delete(p.s.id); p.info(`Enabled ${f} again.`); logAct(webWho(req), 'enable mod', p.s, f); json(res, 200, { ok: true });
 });
 
 // ---------- health ----------

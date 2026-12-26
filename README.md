@@ -37,6 +37,9 @@ See [CHANGELOG.md](CHANGELOG.md) for what changed.
 - **Files:** browse and edit configs, `server.properties` and logs. The old version is kept as `.bak`.
 - **Server settings:** memory, game settings, all of `server.properties`, restart after a
   crash, daily restart with warnings, start with the console.
+- **Minecraft look with real artwork:** item icons, block textures, player faces and a Mods page
+  with each mod's logo, read from the game files on your PC (`lib/art.js`). Nothing is copied
+  or uploaded.
 - **Updates itself** from GitHub (Dashboard settings → Console updates), downloading only the
   files that changed. Tell-me or automatic mode, with Undo. **Zero downtime:** servers run in a
   small keeper program (`lib/host.js`) and keep running while the console restarts.
