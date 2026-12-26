@@ -261,6 +261,37 @@ class Mc {
     if (jar) return { cmd: java, args: [`-Xmx${readRam(this.dir) || this.s.ramGB || 4}G`, ...this.saverFlags(), '-jar', jar, 'nogui'], label: jar };
     return null;
   }
+  // ---------- Spark lag profiles ----------
+  hasSpark() { try { return modsOf(this).some(m => m.enabled && /^spark$/i.test(m.id || '')); } catch { return false; } }
+  async runSpark(seconds = 60, who = 'console') {
+    if (this.state !== 'running' || !this.child) throw new Error('Start the server first: Spark profiles a running server.');
+    if (this.sparkJob && this.sparkJob.phase === 'running') throw new Error('A lag profile is already running.');
+    seconds = Math.min(600, Math.max(10, Math.round(+seconds) || 60));
+    const job = this.sparkJob = { phase: 'running', seconds, who, startedAt: Date.now(), url: null, error: null };
+    this.info(`Lag profile: Spark is watching the server for ${seconds} seconds...`);
+    this.write(`spark profiler start --timeout ${seconds}`);
+    job.timer = setTimeout(() => { if (job.phase === 'running') this.sparkDone(null, "Spark didn't send a report link. Is the spark mod installed and up to date? Try `spark profiler` in the console."); }, (seconds + 120) * 1000);
+    this.send({ type: 'status', status: this.status() });
+    return job;
+  }
+  sparkLine(l) {
+    const job = this.sparkJob, m = /https:\/\/spark\.lucko\.me\/[A-Za-z0-9]+/.exec(l);
+    if (m) return this.sparkDone(m[0]);
+    if (/profiler is already running|already a profiler running/i.test(l)) { this.info('Lag profile: one was already running, stopping it to get its report.'); this.write('spark profiler stop'); return; }
+    if (Date.now() - job.startedAt < 8000 && /Unknown or incomplete command|Unknown command|Incorrect argument/i.test(l)) this.sparkDone(null, "This server doesn't have the spark mod. All the Mods packs include it; for other packs, add spark from Modrinth or CurseForge.");
+    else if (/Failed to upload|upload failed|unable to upload/i.test(l)) this.sparkDone(null, 'Spark could not upload the report: ' + l.replace(/^.*?\]:\s*/, '').slice(0, 200));
+  }
+  sparkDone(url, error) {
+    const job = this.sparkJob; if (!job || job.phase !== 'running') return;
+    clearTimeout(job.timer); delete job.timer;
+    Object.assign(job, { phase: url ? 'done' : 'failed', url, error, doneAt: Date.now() });
+    if (url) {
+      this.info(`Lag profile ready: ${url}`);
+      activity.add({ who: job.who, action: 'lag profile (Spark)', server: this.s.name, detail: url });
+      discord('lag', this.s, `**Spark lag report** (${job.seconds} s, ${job.who}):\n${url}\nOpen it and look at the biggest entries at the top: they're what takes the server's time.`, `Lag report ready - ${this.s.name}`);
+    } else this.info('Lag profile failed: ' + error);
+    this.send({ type: 'status', status: this.status() });
+  }
   get idle() { return { ...IDLE_DEFAULTS, ...(this.s.idle || {}) }; }
   // Idle memory saver: let Java give unused memory back to Windows (these come after the
   // pack's own settings, so they win). Java 17+ only for the G1 setting.
@@ -369,6 +400,7 @@ class Mc {
   }
   line(l, kind) {
     if (/Saved the game|All dimensions are saved/.test(l)) this.savedAt = Date.now();
+    if (this.sparkJob && this.sparkJob.phase === 'running') this.sparkLine(l);
     if (Date.now() < this.suppressUntil && POLL_RE.test(l)) return this.parsePoll(l);
     this.push(l, kind); this.parsePoll(l);
     let m;
@@ -402,7 +434,13 @@ class Mc {
   // three low readings in a row (about a minute) = lagging; one alert per lag spell
   checkLag() {
     if (this.tps == null || this.state !== 'running') return;
-    if (this.tps < 15) { if (++this.lagCount >= 3 && !this.lagAlerted) { this.lagAlerted = true; this.stats.count('lag'); discord('lag', this.s, `TPS has been about ${this.tps.toFixed(1)} for a minute (20 is normal). Players will notice lag. Run \`spark profile\` to find the cause.`); this.pushStatus(true); } }
+    if (this.tps < 15) { if (++this.lagCount >= 3 && !this.lagAlerted) {
+      this.lagAlerted = true; this.stats.count('lag');
+      const auto = this.s.autoSpark !== false && this.hasSpark() && !(this.sparkJob && this.sparkJob.phase === 'running') && Date.now() - (this.lastAutoSpark || 0) > 3600000;
+      discord('lag', this.s, `TPS has been about ${this.tps.toFixed(1)} for a minute (20 is normal). Players will notice lag.${auto ? '\nA 60-second Spark lag profile is running; the link to the report follows here.' : ' Use **Find lag** on the console (Health & problems) to see what causes it.'}`);
+      if (auto) { this.lastAutoSpark = Date.now(); this.runSpark(60, 'automatic (lag alert)').catch(() => {}); }
+      this.pushStatus(true);
+    } }
     else if (this.tps >= 18) { if (this.lagAlerted) discord('lag', this.s, `Back to normal: ${this.tps.toFixed(1)} TPS.`, `Lag is over - ${this.s.name}`); this.lagCount = 0; this.lagAlerted = false; }
   }
   write(cmd) { if (!this.child || this.child.pending) return false; try { this.child.stdin.write(cmd + '\n'); return true; } catch { return false; } }
@@ -1075,7 +1113,7 @@ function refreshPanel(soon) {
 setInterval(() => refreshPanel(false), 60000);
 const canStartFromPanel = member => canControl(member) || !!(cfg.bot.panelRoleId && member && (member.roles || []).includes(cfg.bot.panelRoleId));
 
-const CONTROL = new Set(['start', 'stop', 'restart', 'backup', 'say', 'whitelist', 'panel']);
+const CONTROL = new Set(['start', 'stop', 'restart', 'backup', 'say', 'whitelist', 'panel', 'lag']);
 function canControl(member) {
   if (!member) return false;
   try { if (BigInt(member.permissions || 0) & 8n) return true; } catch {}   // Discord server administrators
@@ -1099,6 +1137,7 @@ const botHandler = {
       { name: 'restart', description: 'Restart a server (admins only)', options: [srv(true)] },
       { name: 'backup', description: 'Back up the world now (admins only)', options: [srv(true)] },
       { name: 'updates', description: 'Is there a new version of the modpack?', options: [srv(false)] },
+      { name: 'lag', description: 'Run a Spark lag profile and get the report link (admins only)', options: [{ type: 4, name: 'seconds', description: 'How long to watch (default 60)', required: false, choices: [{ name: '30 seconds', value: 30 }, { name: '1 minute', value: 60 }, { name: '2 minutes', value: 120 }, { name: '5 minutes', value: 300 }] }, srv(false)] },
       { name: 'panel', description: 'Post a control panel with Start / Stop / Restart / Backup buttons in this channel (admins only)' },
       { name: 'summary', description: "Today's numbers so far: who played, uptime, TPS, backups", options: [srv(false)] },
       { name: 'whitelist', description: 'Manage who can join (admins only)', options: [
@@ -1141,6 +1180,11 @@ const botHandler = {
   async run(name, opts, who) {
     const via = `Discord (${who.name})`;
     if (name === 'updates') return botHandler.updates(opts);
+    if (name === 'lag') {
+      const [p] = pickServers(opts, true), j = await p.runSpark(opts.seconds || 60, `Discord (${who.name})`); logAct(via, 'start lag profile', p.s, `${j.seconds} s`);
+      for (let i = 0; i < (j.seconds + 130) && j.phase === 'running'; i++) await sleep(1000);      // Discord lets us answer for up to 15 minutes
+      return { content: j.url ? `**Spark lag report for ${p.s.name}** (${j.seconds} s):\n${j.url}\nThe biggest entries at the top are what takes the server's time.` : `⚠️ ${j.error || 'The lag profile did not finish.'}` };
+    }
     if (name === 'panel') {
       if (!who.channel) throw new Error('Use /panel in a channel of your Discord server.');
       const old = cfg.bot.panel;
@@ -1348,6 +1392,7 @@ R('PUT', '/api/servers/(\\w+)', async (req, res, url, [id]) => {
     if (!I.sleep && s.asleep) { const p = procs.get(s.id); if (p) p.stop(); }
     s.idle = I;
   }
+  if ('autoSpark' in b) s.autoSpark = !!b.autoSpark;
   if ('autoStart' in b) {
     s.autoStart = !!b.autoStart;
     // two servers on the same port can't both start: keep only this one
@@ -1630,6 +1675,9 @@ R('POST', '/api/servers/(\\w+)/share-log', async (req, res, url, [id]) => {
   logAct(webWho(req), `share ${what === 'crash' ? 'crash report' : 'log'}`, p.s, j.url);
   json(res, 200, { url: j.url, file: path.basename(file) });
 });
+
+R('GET', '/api/servers/(\\w+)/spark', async (req, res, url, [id]) => { const p = srv(id), j = p.sparkJob; json(res, 200, { hasSpark: p.hasSpark(), running: p.state === 'running', autoSpark: p.s.autoSpark !== false, job: j ? { phase: j.phase, seconds: j.seconds, who: j.who, startedAt: j.startedAt, url: j.url, error: j.error } : null }); });
+R('POST', '/api/servers/(\\w+)/spark', async (req, res, url, [id]) => { const p = srv(id), { seconds } = await body(req); const j = await p.runSpark(seconds, webWho(req)); logAct(webWho(req), 'start lag profile', p.s, `${j.seconds} s`); json(res, 200, { ok: true, seconds: j.seconds }); });
 
 R('GET', '/api/activity', async (req, res) => json(res, 200, { items: activity.recent(300) }));
 R('POST', '/api/discord-test', async (req, res) => { const { webhook } = await body(req); await D.post(webhook || cfg.discord.webhook || cfg.discord.statusWebhook, { username: 'Server Console', embeds: [D.alertEmbed('info', 'Test message', 'Your Server Console can post to this channel.')] }); json(res, 200, { ok: true }); });

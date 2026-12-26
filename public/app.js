@@ -120,11 +120,12 @@ function renderShell() {
     <aside class="panel" aria-label="Server controls">
       <div class="pcard status"><div class="pstate"><span id="stateic"></span><span class="pill" id="pill"><b></b><span>…</span></span></div><div id="ctl" class="ctl"></div></div>
       <div class="pcard"><h3>${ic('name_tag', '🏷️', 'h')}Online now</h3><div id="pplayers" class="pplayers"></div></div>
-      <div class="pcard"><h3>${ic('redstone', '📈', 'h')}Performance</h3><div id="pstats"></div></div>
+      <div class="pcard"><h3>${ic('redstone', '📈', 'h')}Performance</h3><div id="pstats"></div><button class="sm ghost" id="plag" style="margin-top:10px;width:100%">${ic('spyglass', '🔍')}Find lag</button></div>
       <div class="pcard"><h3>${ic('bell', '⚡', 'h')}Quick actions</h3><div class="qa">${QUICK.map((q, i) => `<button class="sm" data-q="${i}">${ic(q[2], q[3])}${q[0]}</button>`).join('')}</div>
         <form class="row" id="sayf" style="margin-top:10px"><input id="say" placeholder="Message to everyone" style="flex:1 1 120px"><button class="sm go">Say</button></form></div>
     </aside></div>`;
   $$('[data-q]').forEach(b => b.onclick = () => send(QUICK[b.dataset.q][1]));
+  $('#plag').onclick = () => { S.tab = 'health'; remember(); $$('[data-tab]').forEach(x => x.setAttribute('aria-selected', x.dataset.tab === 'health')); renderTab(); setTimeout(() => $('#lagcard') && $('#lagcard').scrollIntoView({ behavior: 'smooth' }), 400); };
   $('#sayf').onsubmit = e => { e.preventDefault(); const v = $('#say').value.trim(); if (v) { send('say ' + v); $('#say').value = ''; } };
   bindTop();
   $$('[data-tab]').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; remember(); $$('[data-tab]').forEach(x => x.setAttribute('aria-selected', x === b)); renderTab(); });
@@ -187,6 +188,21 @@ const shareLog = tryIt(async what => {
   try { await navigator.clipboard.writeText(j.url); } catch {}
   prompt('Here is the link (already copied). Paste it in Discord or a help forum:', j.url);
 });
+
+// the lag profile's progress and result
+async function drawSpark() {
+  const o = $('#sparkst'); if (!o) return;
+  let j; try { j = await api('GET', `/api/servers/${S.cur}/spark`); } catch { return; }
+  const job = j.job, go = $('#sparkgo');
+  if (go) go.disabled = !j.running || (job && job.phase === 'running');
+  let h = '';
+  if (!j.running) h = '<p class="mute" style="margin:0">Start the server to profile it.</p>';
+  else if (!j.hasSpark && !(job && job.phase === 'done')) h = '<p class="warnc" style="margin:0">The spark mod wasn\'t found in the mods folder. All the Mods packs include it; it will be tried anyway.</p>';
+  if (job && job.phase === 'running') { const left = Math.max(0, Math.ceil((job.startedAt + job.seconds * 1000 - Date.now()) / 1000)); h = `<p style="margin:0"><b>⏳ Watching the server…</b> ${left ? `${left} s left` : 'uploading the report'} <span class="mute">(started by ${esc(job.who)})</span></p><div class="meter"><i style="width:${Math.min(100, (Date.now() - job.startedAt) / (job.seconds * 10)).toFixed(0)}%"></i></div>`; clearTimeout(drawSpark.t); drawSpark.t = setTimeout(drawSpark, 2000); }
+  else if (job && job.phase === 'done') h += `<p style="margin:0">✅ <b>Report ready</b> <span class="mute">(${esc(fmtDate(job.startedAt))}, ${job.seconds} s, ${esc(job.who)})</span>: <a href="${esc(job.url)}" target="_blank" rel="noopener">${esc(job.url)}</a></p><p class="mute" style="font-size:13px;margin:4px 0 0">Open it and look at the biggest entries at the top. Also posted in your Discord alerts.</p>`;
+  else if (job && job.phase === 'failed') h += `<p class="badc" style="margin:0">⚠️ ${esc(job.error)}</p>`;
+  o.innerHTML = h;
+}
 
 // ---------------- mods ----------------
 // Every mod with its own logo and a few of its items, read from the mod files. Switch mods off/on.
@@ -524,12 +540,16 @@ async function tabHealth(m) {
       ${it.detail ? `<div class="mute" style="font-size:14px">${esc(it.detail)}</div>` : ''}<div style="margin-top:4px"><b>Fix:</b> ${esc(it.fix)}</div></div>
       ${it.action ? `<button class="sm yel" data-act2="${i}" ${running ? 'disabled title="Stop the server first"' : ''}>${esc(it.action.label)}</button>` : ''}</div>`).join('')
     : '<p class="empty">No problems found in the newest crash report or log. 🎉</p>';
+  const lagCard = `<div class="card stack" id="lagcard" style="margin-top:16px"><h3>${ic('spyglass', '🔍', 'h')}Find what's causing lag</h3>
+    <p class="mute" style="margin:0">Runs the <b>spark</b> profiler on the server for a while, then gives you a link to its report: which mods, machines or entities take the server's time. Best done while it's actually lagging.</p>
+    <div class="row"><select id="sparksec" style="width:auto">${[[30, '30 seconds'], [60, '1 minute'], [120, '2 minutes'], [300, '5 minutes']].map(([v, n]) => `<option value="${v}" ${v === 60 ? 'selected' : ''}>${n}</option>`).join('')}</select><button class="go" id="sparkgo">${ic('spyglass', '🔍')}Find lag</button></div>
+    <div id="sparkst"></div></div>`;
   const share = `<div class="row" style="margin:10px 0 0"><button class="sm ghost" data-share="crash">${ic('paper', '🔗')}Share crash report</button><button class="sm ghost" data-share="latest">${ic('paper', '🔗')}Share log</button><span class="mute" style="font-size:13px">Get a link to send when asking for help.</span></div>`;
   const gb = b => b == null ? '–' : (b / 1073741824).toFixed(1) + ' GB';
   const disk = d => d ? `<div class="row" style="justify-content:space-between"><span>${esc(d.root)}</span><b class="${d.free / 1073741824 < h.minFreeGB ? 'badc' : ''}">${gb(d.free)} free of ${gb(d.total)}</b></div><div class="meter"><i style="width:${(100 - d.free / d.total * 100).toFixed(0)}%"></i></div>` : '<p class="mute">Unknown</p>';
   const javaOk = me.javaNeeded ? h.javas.some(j => j.major === me.javaNeeded) || h.platform !== 'win32' : true;
   m.innerHTML = `<div class="two"><div class="card"><div class="head2"><h2>Problems</h2><span class="mute" style="font-size:13px">${an ? 'From ' + esc(an.source) + (an.time ? ' · ' + esc(fmtDate(an.time)) : '') : ''}</span></div>
-      <div class="list">${prob}${share}</div>
+      <div class="list">${prob}${share}${lagCard}</div>
       ${running && an && an.items.some(i => i.action) ? '<p class="mute" style="font-size:13px">Stop the server to use the fix buttons.</p>' : ''}
       ${pr.disabled.length ? `<h3 style="margin-top:18px">Disabled mods</h3><p class="mute" style="font-size:13px">Moved to the <code>mods-disabled</code> folder. Enable one to move it back.</p><div class="list">${pr.disabled.map(f => `<div><span class="grow mono" style="font-size:14px">${esc(f)}</span><button class="sm" data-en="${esc(f)}" ${running ? 'disabled' : ''}>Enable</button></div>`).join('')}</div>` : ''}</div>
     <div class="stack"><div class="card"><h3>Disk space</h3>${disk(me.disk)}<p class="mute" style="font-size:13px;margin-top:8px">Backups for this server: ${gb(me.backups)}. Discord warns you below ${h.minFreeGB} GB free.</p></div>
@@ -542,6 +562,8 @@ async function tabHealth(m) {
   }));
   $$('[data-en]').forEach(b => b.onclick = tryIt(async () => { await api('POST', `/api/servers/${S.cur}/enable-mod`, { file: b.dataset.en }); toast('Enabled ' + b.dataset.en); tabHealth(m); }));
   $$('[data-share]').forEach(b => b.onclick = () => shareLog(b.dataset.share));
+  $('#sparkgo').onclick = tryIt(async () => { await api('POST', `/api/servers/${S.cur}/spark`, { seconds: +$('#sparksec').value }); toast('Spark is watching the server…'); drawSpark(); });
+  drawSpark();
 }
 
 // ---------------- files ----------------
@@ -593,6 +615,7 @@ async function tabSettings(m) {
     <label>Daily restart time<input type="time" id="s_daily" value="${esc(s.dailyRestart || '')}"><span class="hint">Optional. Players get warnings 10, 5 and 1 minute before, and the world is backed up while the server is off. Clear it to turn off.</span></label></div>
     <label class="chk"><input type="checkbox" id="s_auto" ${s.autoRestart ? 'checked' : ''}>Restart automatically if the server crashes (up to 3 times in 10 minutes)</label>
     <label class="chk"><input type="checkbox" id="s_autostart" ${s.autoStart ? 'checked' : ''}>Start this server when the dashboard opens, for example after Windows restarts (one server per port)</label>
+    <label class="chk"><input type="checkbox" id="s_autospark" ${s.autoSpark !== false ? 'checked' : ''}>When it lags, run a Spark lag profile automatically and post the report in Discord (at most once an hour)</label>
     <fieldset class="idle"><legend>When nobody is playing</legend>
       <label class="chk"><input type="checkbox" id="i_mem" ${s.idle.memSaver ? 'checked' : ''}><span><b>Idle memory saver</b>: give unused memory back to Windows after <input type="number" id="i_trim" min="1" max="1440" value="${s.idle.trimMinutes}" style="width:76px;display:inline-block;padding:4px 8px"> minutes with nobody online. Goes back to normal the moment someone joins.</span></label>
       <p class="hint" style="margin:0 0 8px 34px">Takes effect the next time the server starts. ${s.jcmd ? 'Your Java can free memory right away. ✓' : 'Tip: install the Java <b>JDK</b> (not just the JRE) from adoptium.net so the console can free memory right away; otherwise Java does it slowly by itself.'}</p>
@@ -635,7 +658,7 @@ async function tabSettings(m) {
   $('#rm').onclick = tryIt(async () => { if (!await confirmDlg(`Remove ${s.name}?`, 'The files and world are not deleted.', 'Remove', 'stop')) return; await api('DELETE', `/api/servers/${S.cur}`); S.cur = null; boot(); });
   $('#sf').onsubmit = tryIt(async e => {
     e.preventDefault();
-    const sv = await saveServer({ address: $('#s_addr').value, packName: $('#s_pack').value, name: $('#s_name').value, ramGB: +$('#s_ram').value, dailyRestart: $('#s_daily').value, autoRestart: $('#s_auto').checked, autoStart: $('#s_autostart').checked, idle: { memSaver: $('#i_mem').checked, trimMinutes: +$('#i_trim').value, sleep: $('#i_sleep').checked, sleepMinutes: +$('#i_sleepm').value }, javaPath: $('#s_java').value, customCmd: $('#s_cmd').value, props: readPropFields($('#sf')) });
+    const sv = await saveServer({ address: $('#s_addr').value, packName: $('#s_pack').value, name: $('#s_name').value, ramGB: +$('#s_ram').value, dailyRestart: $('#s_daily').value, autoRestart: $('#s_auto').checked, autoStart: $('#s_autostart').checked, autoSpark: $('#s_autospark').checked, idle: { memSaver: $('#i_mem').checked, trimMinutes: +$('#i_trim').value, sleep: $('#i_sleep').checked, sleepMinutes: +$('#i_sleepm').value }, javaPath: $('#s_java').value, customCmd: $('#s_cmd').value, props: readPropFields($('#sf')) });
     $('#sname').textContent = sv.name; const o = $(`#pick option[value="${sv.id}"]`); if (o) o.textContent = sv.name; toast('Settings saved');
   });
 }

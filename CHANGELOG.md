@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.2.0 — find what's causing lag
+
+- **Find lag** (Health & problems, and the button under Performance on every page): runs the
+  **spark** profiler for 30 seconds to 5 minutes and gives you the link to its report, which
+  shows which mods, machines or entities take the server's time. The link is also posted in your
+  Discord alerts channel and the activity log. All the Mods packs include spark.
+- **Automatic when it lags:** when the lag alert fires (TPS under 15 for a minute), a 60-second
+  profile runs by itself and the report link follows the alert in Discord (at most once an hour;
+  switch it off in Server settings).
+- **`/lag` in Discord** for admins: runs a profile and answers with the report link.
+
 ## 2.1.0 — Discord control panel and smarter backups
 
 Ideas from comparing other server panels and hosts (see `docs/research`).

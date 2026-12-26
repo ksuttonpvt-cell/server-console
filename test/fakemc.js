@@ -22,6 +22,11 @@ process.stdin.on('data', d => {
     else if (cmd.startsWith('join ')) { const n = cmd.slice(5); players.add(n); say(`${n} joined the game`); }
     else if (cmd.startsWith('leave ')) { const n = cmd.slice(6); players.delete(n); say(`${n} left the game`); }
     else if (cmd.startsWith('lag ')) tps = +cmd.slice(4);
+    else if (cmd.startsWith('spark profiler')) {
+      if (fs.existsSync('mods/nospark')) say('Unknown or incomplete command, see below for error');
+      else if (cmd.includes('start')) { const n = +(/--timeout (\d+)/.exec(cmd) || [0, 60])[1]; say('[⚡] Initializing a new profiler, please wait...'); say('[⚡] Profiler is now running!'); setTimeout(() => { say('[⚡] Stopping the profiler & uploading results, please wait...'); say('[⚡] Profiler results:'); say('https://spark.lucko.me/Test' + n); }, Math.min(n, 3) * 1000); }
+      else say('https://spark.lucko.me/Stopped1');
+    }
     else if (cmd.startsWith('save-all')) say('Saved the game');
     else if (cmd === 'stop') { say('Stopping the server'); process.exit(0); }
     else if (cmd === 'crash') {
