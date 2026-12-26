@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.7.0 — player role on approval
+
+- **Give approved players a Discord role** (Dashboard settings → Discord bot → *Give approved
+  players this role*): when a sign-up is approved (Discord buttons, the web page or automatic
+  mode), the bot gives them that role, for example your Minecraft or Player role. When they're
+  removed from every server's whitelist, the role is taken away and they can sign up again.
+- If the bot isn't allowed to change roles, the player still gets in, and the reason (Manage
+  Roles permission, role order) is shown and logged.
+
 ## 1.6.0 — sleep mode and idle memory saver
 
 Both are per server, in **Server settings → When nobody is playing**, and off until you turn them on.

@@ -114,8 +114,8 @@ Add a bot under **Dashboard settings → Discord bot** to use slash commands in 
 **Sign-ups:** players type `/signup TheirMinecraftName`. The name is checked with Mojang,
 then an admin approves it (Discord buttons, or the **Players** tab on the console), or
 it's let in automatically, depending on **Dashboard settings → Discord bot → Sign-ups**.
-Approved players are added to the whitelist of every server and get a DM with the join
-address. One Minecraft name per Discord member; an optional role can be required.
+Approved players are added to the whitelist of every server, get a DM with the join
+address, and (optionally) a Discord role such as Player. One Minecraft name per Discord member; an optional role can be required.
 
 "Admins" are people with the admin role you pick in the console, plus anyone who is an
 administrator of your Discord server. Others get a private "only server admins" reply.

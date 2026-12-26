@@ -17,7 +17,7 @@ const PROFILES = { steve: ['069a79f444e94726a5befca90e38aaf5', 'Steve'], alex: [
   const mojang = http.createServer((q, s) => { const n = decodeURIComponent(q.url.split('/').pop()).toLowerCase(); const p = PROFILES[n]; if (!p) { s.writeHead(204); return s.end(); } s.end(JSON.stringify({ id: p[0], name: p[1] })); }).listen(0);
   execSync(`cp -r "${SRC}/." "${APP}"`); fs.rmSync(path.join(APP, 'data'), { recursive: true, force: true }); fs.mkdirSync(path.join(APP, 'data'));
   for (const d of [A, B]) { fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'server.properties'), 'white-list=true\n'); }
-  fs.writeFileSync(path.join(APP, 'data', 'config.json'), JSON.stringify({ port: PORT, sessions: {}, bot: { token: TOKEN, adminRoleId: ROLE }, discord: { address: 'mc.example.com', liveStatus: false }, signup: { mode: 'approve' },
+  fs.writeFileSync(path.join(APP, 'data', 'config.json'), JSON.stringify({ port: PORT, sessions: {}, bot: { token: TOKEN, adminRoleId: ROLE }, discord: { address: 'mc.example.com', liveStatus: false }, signup: { mode: 'approve', playerRoleId: '999999999999999999' },
     servers: [{ id: 'atm', name: 'ATM10', dir: A, customCmd: `node "${path.join(SRC, 'test', 'fakemc.js')}"`, autoRestart: false, backup: { everyHours: 0, keep: 2 } }, { id: 'evo', name: 'Evo2', dir: B, autoRestart: false, backup: { everyHours: 0, keep: 2 } }] }));
   const app = spawn('node', ['server.js'], { cwd: APP, env: { ...process.env, MCD_DISCORD_API: dc.api, MCD_DISCORD_GATEWAY: dc.gateway, MCD_MOJANG_API: `http://127.0.0.1:${mojang.address().port}/users/profiles/minecraft` } });
   let out = ''; app.stdout.on('data', d => out += d); app.stderr.on('data', d => out += d);
@@ -59,8 +59,19 @@ const PROFILES = { steve: ['069a79f444e94726a5befca90e38aaf5', 'Steve'], alex: [
     check('the admin approves: message updates and Alex is on every whitelist', /"type":7/.test(said(t)) && /Approved \*\*Alex\*\*/.test(said(t)) && names(A) === 'Alex,Steve' && names(B) === 'Alex', said(t) + names(A) + '|' + names(B));
     const dm = dc.log.find(e => e.url && /\/channels\/dm-55\/messages$/.test(e.url));
     check('Alex gets a DM with the join address', dc.log.some(e => e.url && /users\/@me\/channels$/.test(e.url) && e.body.recipient_id === '55') && dm && /approved/.test(dm.body.content) && /mc\.example\.com/.test(dm.body.content), JSON.stringify(dm));
+    const roleCalls = m => dc.log.filter(e => e.method === m && /\/members\/55\/roles\/999999999999999999$/.test(e.url || ''));
+    check('approving gives them the player role', roleCalls('PUT').length === 1 && /Gave them the <@&999999999999999999> role/.test(said(t)), JSON.stringify(dc.log.filter(e => /roles/.test(e.url || '')).map(e => e.method + ' ' + e.url)));
     t = dc.command('signup', { minecraft_name: 'alexb' }, player); await sleep(1200);
     check('signing up again after approval is refused politely', /already signed up as \*\*Alex\*\*/.test(said(t)), said(t));
+    // ---- the role follows the whitelist
+    t = dc.subcommand('whitelist', 'remove', { player: 'Alex', server: 'evo' }, admin); await sleep(1200);
+    check('removed from one server but still on another: keeps the role', roleCalls('DELETE').length === 0 && !/Took away/.test(said(t)), said(t));
+    t = dc.subcommand('whitelist', 'remove', { player: 'alex' }, admin); await sleep(1500);
+    check('removed from every server: the role is taken away', roleCalls('DELETE').length === 1 && /Took away alexplays's <@&999999999999999999> role/.test(said(t)) && !names(A).includes('Alex'), said(t));
+    t = dc.command('signup', { minecraft_name: 'alex' }, player); await sleep(1200);
+    check('after being removed they can sign up again', /Request sent for \*\*Alex\*\*/.test(said(t)), said(t));
+    su = await api('GET', '/api/signups'); await api('POST', `/api/signups/${su.list.find(x => x.mcName === 'Alex' && x.status === 'pending').id}/approve`);
+    check('approving on the web page gives the role too', roleCalls('PUT').length === 2 && names(A).includes('Alex'));
     // ---- the web page
     t = dc.command('signup', { minecraft_name: 'dana' }, { user: { id: '66', username: 'dana' }, roles: [], permissions: '0' }); await sleep(1200);
     su = await api('GET', '/api/signups'); const dana = su.list.find(x => x.mcName === 'Dana');
@@ -71,9 +82,12 @@ const PROFILES = { steve: ['069a79f444e94726a5befca90e38aaf5', 'Steve'], alex: [
     w = await api('DELETE', '/api/servers/evo/whitelist?name=Carl');
     check('web page: remove', names(B) === 'Alex');
     // ---- automatic and off
-    await api('PUT', '/api/settings', { signup: { mode: 'auto', roleId: '' } });
+    await api('PUT', '/api/settings', { signup: { mode: 'auto', roleId: '' } }); dc.failRoles = true;
     t = dc.command('signup', { minecraft_name: 'carl' }, { user: { id: '77', username: 'carl' }, roles: [], permissions: '0' }); await sleep(1500);
     check('automatic mode lets people straight in', /You're in! \*\*Carl\*\*/.test(said(t)) && names(A) === 'Alex,Carl,Steve', said(t) + names(A));
+    const actR = await api('GET', '/api/activity');
+    check('a bot without Manage Roles: still let in, and the reason is logged', actR.items.some(x => x.action === 'player role failed' && /Manage Roles/.test(x.detail)), JSON.stringify(actR.items.slice(0, 5)));
+    check('the player role setting is kept when sign-up settings are saved', (await api('GET', '/api/settings')).signup.playerRoleId === '999999999999999999');
     await api('PUT', '/api/settings', { signup: { mode: 'off', roleId: '' } }); await sleep(2500);
     t = dc.command('signup', { minecraft_name: 'steve' }, { user: { id: '88', username: 'x' }, roles: [], permissions: '0' }); await sleep(1000);
     const last = dc.log.filter(e => e.method === 'PUT' && /commands$/.test(e.url)).pop();

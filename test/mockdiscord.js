@@ -25,9 +25,12 @@ function* readFrames(state, chunk) {
 
 function start({ appId = '999', guildId = '777', token = 'test-token' } = {}) {
   const log = [], sockets = new Set(); let seq = 0;
+  const ctl = {};   // ctl.failRoles = true: role changes are refused like a bot without Manage Roles
   const server = http.createServer((req, res) => {
     let t = ''; req.on('data', d => t += d); req.on('end', () => {
       const entry = { method: req.method, url: req.url, auth: req.headers.authorization, body: t ? JSON.parse(t) : null }; log.push(entry);
+      if (ctl.failRoles && /\/roles\/\d+$/.test(req.url)) { res.writeHead(403, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ message: 'Missing Permissions', code: 50013 })); }
+      if (/\/roles\/\d+$/.test(req.url)) { res.writeHead(204); return res.end(); }
       res.writeHead(entry.method === 'POST' && /\/callback$/.test(req.url) ? 204 : 200, { 'content-type': 'application/json' });
       if (/\/users\/@me\/channels$/.test(req.url)) return res.end(JSON.stringify({ id: 'dm-' + (entry.body && entry.body.recipient_id) }));   // opening a DM
       res.end(/\/callback$/.test(req.url) ? '' : JSON.stringify(entry.body || {}));
@@ -75,7 +78,7 @@ function start({ appId = '999', guildId = '777', token = 'test-token' } = {}) {
   }
   return new Promise(ok => server.listen(0, '127.0.0.1', () => {
     const port = server.address().port;
-    ok({ api: `http://127.0.0.1:${port}/api/v10`, gateway: `ws://127.0.0.1:${port}/?v=10&encoding=json`, log, command, subcommand, click, close: () => { for (const s of sockets) s.destroy(); server.close(); } });
+    ok(Object.assign(ctl, { api: `http://127.0.0.1:${port}/api/v10`, gateway: `ws://127.0.0.1:${port}/?v=10&encoding=json`, log, command, subcommand, click, close: () => { for (const s of sockets) s.destroy(); server.close(); } }));
   }));
 }
 module.exports = { start };

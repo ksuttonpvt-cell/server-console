@@ -51,7 +51,7 @@ cfg.health = { minFreeGB: 20, ...(cfg.health || {}) };
 cfg.bot = { token: '', adminRoleId: '', ...(cfg.bot || {}) };
 cfg.curseforgeKey = cfg.curseforgeKey || '';
 // Discord sign-ups: 'approve' (an admin approves each request), 'auto' (let anyone in) or 'off'
-cfg.signup = { mode: 'approve', roleId: '', ...(cfg.signup || {}) };
+cfg.signup = { mode: 'approve', roleId: '', playerRoleId: '', ...(cfg.signup || {}) };
 // the daily summary post: on by default, at 9:00 in the morning (this PC's time)
 cfg.summary = { enabled: true, time: '09:00', lastSent: null, ...(cfg.summary || {}) };
 // updates of the console itself from GitHub: 'notify' (tell me, I click Update), 'auto' (install at the set time when nobody is playing) or 'off'
@@ -925,10 +925,24 @@ function joinAddress() { return cfg.discord.address || (cfg.servers.find(s => s.
 async function approveSignup(id, by) {
   const e = signups.decide(id, 'approved', by), results = whitelistOn([...procs.values()], { name: e.mcName, uuid: e.uuid }, 'add');
   activity.add({ who: by, action: 'approve sign-up', detail: `${e.mcName} (Discord: ${e.discordName})` });
+  let roleNote = '';
+  if (cfg.signup.playerRoleId && bot && e.guildId) {
+    const fail = await bot.role('PUT', e.guildId, e.discordId, cfg.signup.playerRoleId);
+    roleNote = fail ? `\n⚠️ Couldn't give them the player role: ${fail}.` : `\nGave them the <@&${cfg.signup.playerRoleId}> role.`;
+    if (fail) activity.add({ who: 'Server Console', action: 'player role failed', detail: `${e.discordName}: ${fail}` });
+  }
   const addr = joinAddress();
   if (bot) bot.dm(e.discordId, { content: `✅ You're approved! **${e.mcName}** can now join${addr ? ` at \`${addr}\`` : ''}.${procs.size > 1 ? `\nServers: ${[...procs.values()].map(p => p.s.name).join(', ')}.` : ''}\nMake sure your modpack version matches the server's (\`/status\` shows it). Have fun!` });
   discord('signup', null, `**${e.mcName}** (Discord: ${e.discordName}) was approved by ${by}.`, 'Sign-up approved');
-  return { entry: e, results };
+  return { entry: e, results, roleNote };
+}
+// When someone is no longer on any server's whitelist, take the player role away again
+async function dropPlayerRole(name) {
+  if ([...procs.values()].some(p => wl.read(p.dir).some(x => String(x.name).toLowerCase() === String(name).toLowerCase()))) return '';
+  const e = signups.unlink(name); if (!e || !cfg.signup.playerRoleId || !bot || !e.guildId) return '';
+  const fail = await bot.role('DELETE', e.guildId, e.discordId, cfg.signup.playerRoleId);
+  activity.add({ who: 'Server Console', action: fail ? 'player role failed' : 'player role removed', detail: `${e.discordName}${fail ? ': ' + fail : ''}` });
+  return fail ? `\n⚠️ Couldn't take away their player role: ${fail}.` : `\nTook away ${e.discordName}'s <@&${cfg.signup.playerRoleId}> role.`;
 }
 function denySignup(id, by) {
   const e = signups.decide(id, 'denied', by);
@@ -995,7 +1009,7 @@ const botHandler = {
     const m = /^su:([ad]):(\w+)$/.exec(id || ''); if (!m) return null;
     if (!canControl(member)) return { reply: { content: 'Only server admins can approve sign-ups.', flags: 64 } };
     const by = `Discord (${who.name})`;
-    if (m[1] === 'a') { const { entry, results } = await approveSignup(m[2], by); return { update: requestsMessage(`✅ Approved **${entry.mcName}**. ${describeWl(entry.mcName, results)}`) }; }
+    if (m[1] === 'a') { const { entry, results, roleNote } = await approveSignup(m[2], by); return { update: requestsMessage(`✅ Approved **${entry.mcName}**. ${describeWl(entry.mcName, results)}${roleNote}`) }; }
     const e = denySignup(m[2], by); return { update: requestsMessage(`❌ Denied **${e.mcName}**.`) };
   },
   async run(name, opts, who) {
@@ -1009,12 +1023,13 @@ const botHandler = {
       let prof = opts.sub === 'add' ? await wl.profile(opts.player) : { name: String(opts.player || '').trim() };
       if (!prof) return { content: `There's no Minecraft account called **${opts.player}**. Check the spelling (Java Edition names only).` };
       const results = whitelistOn(targets, prof, opts.sub); logAct(via, `whitelist ${opts.sub}`, null, prof.name);
-      return { content: describeWl(prof.name, results) };
+      const note = opts.sub === 'remove' ? await dropPlayerRole(prof.name) : '';
+      return { content: describeWl(prof.name, results) + note, allowed_mentions: { parse: [] } };
     }
     if (name === 'signup') {
       const prof = await wl.profile(opts.minecraft_name);
       if (!prof) return { content: `There's no Minecraft account called **${opts.minecraft_name}**. Check the spelling (Java Edition names only).` };
-      const e = signups.request({ discordId: who.id, discordName: who.name, name: prof.name, uuid: prof.uuid });
+      const e = signups.request({ discordId: who.id, discordName: who.name, name: prof.name, uuid: prof.uuid, guildId: who.guild });
       activity.add({ who: via, action: 'sign-up request', detail: prof.name });
       if (cfg.signup.mode === 'auto') { await approveSignup(e.id, 'automatic sign-up'); const a = joinAddress(); return { content: `✅ You're in! **${prof.name}** can join now${a ? ` at \`${a}\`` : ''}. Make sure your modpack version matches the server's.` }; }
       discord('signup', null, `**${who.name}** wants to play as **${prof.name}**.\nApprove or deny with \`/whitelist requests\` in Discord, or on the console's Players tab.`, 'New sign-up request');
@@ -1290,8 +1305,10 @@ R('PUT', '/api/settings', async (req, res) => {
   }
   if (b.signup) {
     const mode = ['approve', 'auto', 'off'].includes(b.signup.mode) ? b.signup.mode : cfg.signup.mode, role = String(b.signup.roleId ?? '').trim();
+    const prole = String(b.signup.playerRoleId ?? cfg.signup.playerRoleId ?? '').trim();
     if (role && !/^\d{15,25}$/.test(role)) throw new Error('The sign-up role ID should be a long number. In Discord: right-click the role → Copy Role ID.');
-    const changed = mode !== cfg.signup.mode; cfg.signup = { mode, roleId: role };
+    if (prole && !/^\d{15,25}$/.test(prole)) throw new Error('The player role ID should be a long number. In Discord: right-click the role → Copy Role ID.');
+    const changed = mode !== cfg.signup.mode; cfg.signup = { mode, roleId: role, playerRoleId: prole };
     if (changed) refreshBot(); activity.add({ who: webWho(req), action: `sign-ups: ${mode}` });
   }
   if (b.bot) {
@@ -1348,7 +1365,7 @@ R('POST', '/api/servers/(\\w+)/whitelist', async (req, res, url, [id]) => {
 });
 R('DELETE', '/api/servers/(\\w+)/whitelist', async (req, res, url, [id]) => {
   const p = srv(id), name = url.searchParams.get('name') || ''; const [r] = whitelistOn([p], { name }, 'remove');
-  logAct(webWho(req), 'whitelist remove', p.s, name); json(res, 200, { result: r.result, list: wl.read(p.dir) });
+  logAct(webWho(req), 'whitelist remove', p.s, name); await dropPlayerRole(name); json(res, 200, { result: r.result, list: wl.read(p.dir) });
 });
 R('GET', '/api/signups', async (req, res) => json(res, 200, { mode: cfg.signup.mode, roleId: cfg.signup.roleId, botOnline: !!(bot && bot.state === 'online'), list: signups.recent(100) }));
 R('POST', '/api/signups/(\\w+)/(approve|deny)', async (req, res, url, [id, what]) => {
