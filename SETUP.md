@@ -138,6 +138,7 @@ a DM with the join address. Approve requests with `/whitelist requests` or on th
 | Post messages in game chat on a timer | Server settings → Announcements |
 | See who did what | Dashboard settings → Activity |
 | Update the console | Dashboard settings → Console updates (or let it update itself) |
+| Save power when nobody plays | Server settings → When nobody is playing: sleep mode and memory saver |
 | A recap of the day | The daily summary in Discord (Dashboard settings → Daily summary), or `/summary` |
 | Let a friend in | `/whitelist add Name` in Discord, or Players → Whitelist |
 | Approve sign-ups | `/whitelist requests` in Discord, or Players → Sign-up requests |

@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.6.0 — sleep mode and idle memory saver
+
+Both are per server, in **Server settings → When nobody is playing**, and off until you turn them on.
+
+- **Sleep mode:** after a set time with nobody online (30 minutes by default), the server stops
+  and the console answers on its port instead. Players still see it in their server list as
+  "💤 Sleeping - join to wake it up"; trying to join starts it ("try again in about 4 minutes").
+  If the whitelist is on, only whitelisted players can wake it. Discord is told when it sleeps
+  and who woke it; `/start` and the **Wake up** button work too. It stays asleep through console
+  restarts, and the daily restart just takes the backup while it sleeps.
+- **Idle memory saver:** Java settings that let the server give unused memory back to Windows,
+  plus, after a set time with nobody online (10 minutes by default), the console asks Java to
+  free memory right away (needs a Java JDK; with only a JRE, Java does it slowly by itself).
+  Back to normal the moment someone joins. Takes effect the next time the server starts.
+
 ## 1.5.0 — zero-downtime updates
 
 - **Servers keep running when the console restarts.** Each Minecraft server now runs inside a

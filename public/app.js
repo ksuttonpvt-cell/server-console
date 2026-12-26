@@ -23,7 +23,7 @@ const fmtDur = ms => { if (!ms || ms < 0) return '–'; const m = Math.floor(ms 
 const fmtTime = t => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 const fmtDate = t => new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const cur = () => S.servers.find(s => s.id === S.cur);
-const STATE_TXT = { running: 'Online', starting: 'Starting', stopping: 'Stopping', stopped: 'Offline', crashed: 'Crashed' };
+const STATE_TXT = { running: 'Online', starting: 'Starting', stopping: 'Stopping', stopped: 'Offline', crashed: 'Crashed', sleeping: '💤 Sleeping' };
 const PROBLEM_ICON = { loader: '🧩', dependency: '🔗', 'mod-load': '📦', collateral: '↪️', duplicate: '👯', ticking: '💥', memory: '🧠', java: '☕', port: '🔌', watchdog: '⏱️', unknown: '❓' };
 
 // ---------------- boot & auth ----------------
@@ -100,7 +100,9 @@ function controls() {
   const on = st === 'running' || st === 'starting';
   $('#pill').className = 'pill ' + st;
   $('#pill span').textContent = (STATE_TXT[st] || st) + (busy ? ` · ${busy}…` : '') + (st === 'running' && S.status.readyAt ? ` · up ${fmtDur(Date.now() - S.status.readyAt)}` : '');
-  const html = !on && st !== 'stopping'
+  const html = st === 'sleeping'
+    ? `<button class="go" data-act="start">Wake up</button><button class="ghost" style="color:#fff;border-color:#fff6" data-act="stop">Turn off</button>`
+    : !on && st !== 'stopping'
     ? `<button class="go" data-act="start">Start server</button>`
     : `<button class="yel" data-act="restart" ${st !== 'running' ? 'disabled' : ''}>Restart</button><button class="stop" data-act="stop" ${st === 'stopping' ? 'disabled' : ''}>Stop</button>${st === 'stopping' || st === 'starting' ? '<button class="ghost sm" style="color:#fff;border-color:#fff6" data-act="kill">Force close</button>' : ''}`;
   if ($('#ctl').dataset.h !== html) { $('#ctl').innerHTML = html; $('#ctl').dataset.h = html; $$('#ctl [data-act]').forEach(b => b.onclick = () => act(b.dataset.act)); }
@@ -479,6 +481,12 @@ async function tabSettings(m) {
     <label>Daily restart time<input type="time" id="s_daily" value="${esc(s.dailyRestart || '')}"><span class="hint">Optional. Players get warnings 10, 5 and 1 minute before, and the world is backed up while the server is off. Clear it to turn off.</span></label></div>
     <label class="chk"><input type="checkbox" id="s_auto" ${s.autoRestart ? 'checked' : ''}>Restart automatically if the server crashes (up to 3 times in 10 minutes)</label>
     <label class="chk"><input type="checkbox" id="s_autostart" ${s.autoStart ? 'checked' : ''}>Start this server when the dashboard opens, for example after Windows restarts (one server per port)</label>
+    <fieldset class="idle"><legend>When nobody is playing</legend>
+      <label class="chk"><input type="checkbox" id="i_mem" ${s.idle.memSaver ? 'checked' : ''}><span><b>Idle memory saver</b>: give unused memory back to Windows after <input type="number" id="i_trim" min="1" max="1440" value="${s.idle.trimMinutes}" style="width:76px;display:inline-block;padding:4px 8px"> minutes with nobody online. Goes back to normal the moment someone joins.</span></label>
+      <p class="hint" style="margin:0 0 8px 34px">Takes effect the next time the server starts. ${s.jcmd ? 'Your Java can free memory right away. ✓' : 'Tip: install the Java <b>JDK</b> (not just the JRE) from adoptium.net so the console can free memory right away; otherwise Java does it slowly by itself.'}</p>
+      <label class="chk"><input type="checkbox" id="i_sleep" ${s.idle.sleep ? 'checked' : ''}><span><b>Sleep mode</b>: stop the server after <input type="number" id="i_sleepm" min="1" max="1440" value="${s.idle.sleepMinutes}" style="width:76px;display:inline-block;padding:4px 8px"> minutes with nobody online. It still shows in players' server lists as "Sleeping", and <b>joining wakes it up</b> (it takes a few minutes to start).</span></label>
+      <p class="hint" style="margin:0 0 0 34px">Uses almost no memory or power while asleep. If the whitelist is on, only whitelisted players can wake it. Machines and farms stop while it sleeps.</p>
+    </fieldset>
     <details><summary style="cursor:pointer;font-weight:600;min-height:32px">Advanced</summary><div class="grid" style="margin-top:10px">
       <label>Java path<input id="s_java" value="${esc(s.javaPath || '')}" placeholder="Automatic"><span class="hint">Leave blank to pick the right Java automatically: Java 21 for All the Mods 10, Java 25 for Minecraft 26 packs like FTB Evolution 2. Click Check Java to see which one it uses.</span></label>
       <label>Custom start command<input id="s_cmd" value="${esc(s.customCmd || '')}" placeholder="Leave blank to start automatically"><span class="hint">Only if auto-start doesn't work, e.g. <code>startserver.bat</code>. Stop is less reliable this way.</span></label>
@@ -515,13 +523,13 @@ async function tabSettings(m) {
   $('#rm').onclick = tryIt(async () => { if (!await confirmDlg(`Remove ${s.name}?`, 'The files and world are not deleted.', 'Remove', 'stop')) return; await api('DELETE', `/api/servers/${S.cur}`); S.cur = null; boot(); });
   $('#sf').onsubmit = tryIt(async e => {
     e.preventDefault();
-    const sv = await saveServer({ address: $('#s_addr').value, packName: $('#s_pack').value, name: $('#s_name').value, ramGB: +$('#s_ram').value, dailyRestart: $('#s_daily').value, autoRestart: $('#s_auto').checked, autoStart: $('#s_autostart').checked, javaPath: $('#s_java').value, customCmd: $('#s_cmd').value, props: readPropFields($('#sf')) });
+    const sv = await saveServer({ address: $('#s_addr').value, packName: $('#s_pack').value, name: $('#s_name').value, ramGB: +$('#s_ram').value, dailyRestart: $('#s_daily').value, autoRestart: $('#s_auto').checked, autoStart: $('#s_autostart').checked, idle: { memSaver: $('#i_mem').checked, trimMinutes: +$('#i_trim').value, sleep: $('#i_sleep').checked, sleepMinutes: +$('#i_sleepm').value }, javaPath: $('#s_java').value, customCmd: $('#s_cmd').value, props: readPropFields($('#sf')) });
     $('#sname').textContent = sv.name; const o = $(`#pick option[value="${sv.id}"]`); if (o) o.textContent = sv.name; toast('Settings saved');
   });
 }
 
 // ---------------- global settings ----------------
-const EVENTS = [['start', 'Server came online'], ['stop', 'Server stopped'], ['crash', 'Server crashed (with the reason)'], ['join', 'Player joined'], ['leave', 'Player left'], ['backup', 'Backup finished'], ['daily', 'Daily restart started'], ['lag', 'Server is lagging'], ['disk', 'Disk space is low'], ['update', 'New pack version / update done'], ['signup', 'Sign-up requests']];
+const EVENTS = [['start', 'Server came online'], ['stop', 'Server stopped'], ['crash', 'Server crashed (with the reason)'], ['join', 'Player joined'], ['leave', 'Player left'], ['backup', 'Backup finished'], ['daily', 'Daily restart started'], ['lag', 'Server is lagging'], ['disk', 'Disk space is low'], ['update', 'New pack version / update done'], ['signup', 'Sign-up requests'], ['sleep', 'Sleep mode: going to sleep and waking up']];
 // the "Console updates" card: what's new, Update now, Undo, and progress while it installs
 function drawCU(c) {
   const o = $('#custate'); if (!o) return; $('#cuver').textContent = 'Version ' + c.version;

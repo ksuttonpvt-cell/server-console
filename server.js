@@ -10,6 +10,9 @@ const packs = require('./lib/packs'), updater = require('./lib/updater'), ftb = 
 const { DayStats, summaryEmbed } = require('./lib/stats');
 const { SelfUpdater } = require('./lib/selfupdate');
 const { HostChild } = require('./lib/host');
+const { Sleeper, wakePolicy, serverIcon } = require('./lib/sleeper');
+const IDLE_UNIT = Number(process.env.MCD_IDLE_UNIT_MS) || 60000;     // one minute (tests make it shorter)
+const IDLE_DEFAULTS = { memSaver: false, trimMinutes: 10, sleep: false, sleepMinutes: 30 };
 const HOSTS = path.join(__dirname, 'data', 'hosts');      // where server keepers say how to reach them
 const USE_HOST = process.env.MCD_NO_KEEPER !== '1';
 
@@ -40,8 +43,8 @@ const runState = new RunState(path.join(DATA, 'run-state.json'));
 let cfg = { port: 8765, servers: [], discord: { webhook: '', events: { start: true, stop: true, crash: true, join: false, leave: false, backup: false } }, sessions: {} };
 try { cfg = Object.assign(cfg, JSON.parse(fs.readFileSync(CFG_FILE, 'utf8'))); } catch {}
 // settings added over time: fill in defaults without touching what's already set
-const EVENT_KEYS = ['start', 'stop', 'crash', 'join', 'leave', 'backup', 'daily', 'lag', 'disk', 'update', 'signup'];
-const EVENT_DEFAULTS = { start: true, stop: true, crash: true, join: true, leave: true, backup: true, daily: true, lag: true, disk: true, update: true, signup: true };
+const EVENT_KEYS = ['start', 'stop', 'crash', 'join', 'leave', 'backup', 'daily', 'lag', 'disk', 'update', 'signup', 'sleep'];
+const EVENT_DEFAULTS = { start: true, stop: true, crash: true, join: true, leave: true, backup: true, daily: true, lag: true, disk: true, update: true, signup: true, sleep: true };
 cfg.discord = { webhook: '', statusWebhook: '', address: '', liveStatus: true, ...(cfg.discord || {}) };
 cfg.discord.events = { ...EVENT_DEFAULTS, ...(cfg.discord.events || {}) };
 cfg.health = { minFreeGB: 20, ...(cfg.health || {}) };
@@ -158,7 +161,7 @@ function writeRam(dir, gb) {
 }
 
 // ---------- Discord ----------
-const ALERT_TITLE = { start: 'Server is UP', stop: 'Server stopped', crash: 'Server crashed', join: 'joined', leave: 'left', backup: 'Backup saved', daily: 'Daily restart', lag: 'Server is lagging', disk: 'Disk space is low', update: 'Pack update', signup: 'Sign-up' };
+const ALERT_TITLE = { start: 'Server is UP', stop: 'Server stopped', crash: 'Server crashed', join: 'joined', leave: 'left', backup: 'Backup saved', daily: 'Daily restart', lag: 'Server is lagging', disk: 'Disk space is low', update: 'Pack update', signup: 'Sign-up', sleep: 'Sleep mode' };
 // Posts an alert to the alerts webhook (or the status one if that's all there is).
 function discord(kind, server, text, title) {
   const d = cfg.discord, url = d.webhook || d.statusWebhook; if (!url || (kind !== 'backupbad' && !d.events?.[kind])) return;
@@ -234,15 +237,73 @@ class Mc {
     const a = findArgsFile(this.dir);
     if (a) {
       const args = []; if (exists(path.join(this.dir, 'user_jvm_args.txt'))) args.push('@user_jvm_args.txt'); else args.push(`-Xmx${this.s.ramGB || 8}G`);
-      args.push('@' + a.rel, 'nogui'); return { cmd: java, args, label: `${a.loader} ${a.version}`, loader: a.loader };
+      args.push(...this.saverFlags(), '@' + a.rel, 'nogui'); return { cmd: java, args, label: `${a.loader} ${a.version}`, loader: a.loader };
     }
     const jar = findJar(this.dir);
-    if (jar) return { cmd: java, args: [`-Xmx${readRam(this.dir) || this.s.ramGB || 4}G`, '-jar', jar, 'nogui'], label: jar };
+    if (jar) return { cmd: java, args: [`-Xmx${readRam(this.dir) || this.s.ramGB || 4}G`, ...this.saverFlags(), '-jar', jar, 'nogui'], label: jar };
     return null;
+  }
+  get idle() { return { ...IDLE_DEFAULTS, ...(this.s.idle || {}) }; }
+  // Idle memory saver: let Java give unused memory back to Windows (these come after the
+  // pack's own settings, so they win). Java 17+ only for the G1 setting.
+  saverFlags() {
+    if (!this.idle.memSaver) return [];
+    const f = ['-Xms1G', '-XX:-AlwaysPreTouch', '-XX:MinHeapFreeRatio=10', '-XX:MaxHeapFreeRatio=25'];
+    if ((javaNeeded(this.dir) || 21) >= 17) f.push('-XX:G1PeriodicGCInterval=300000');
+    return f;
+  }
+  jcmd() {
+    if (process.env.MCD_JCMD) return process.env.MCD_JCMD;
+    const java = javaFor(this.s); if (!java || java === 'java') return null;      // jcmd sits next to java in a JDK
+    const c = path.join(path.dirname(java), WIN ? 'jcmd.exe' : 'jcmd');
+    return exists(c) ? c : null;
+  }
+  // Called every 15 s: notices when nobody is playing, frees memory and puts the server to sleep.
+  idleTick(now = Date.now()) {
+    const I = this.idle;
+    if (this.state !== 'running' || this.players.size || this.busy || this.restarting || this.updating || !this.child || this.child.pending) { this.emptySince = null; return; }
+    if (!this.emptySince) { this.emptySince = now; return; }
+    const empty = now - this.emptySince;
+    if (I.memSaver && empty >= I.trimMinutes * IDLE_UNIT && (!this.lastTrim || this.lastTrim < this.emptySince || now - this.lastTrim >= 30 * IDLE_UNIT)) this.trim();
+    if (I.sleep && empty >= I.sleepMinutes * IDLE_UNIT) this.goToSleep();
+  }
+  trim() {
+    this.lastTrim = Date.now();
+    const jcmd = this.jcmd(), pid = this.child && this.child.pid;
+    if (!jcmd || !pid || this.s.customCmd) { if (!this.trimNoted) { this.trimNoted = true; this.info('Memory saver: Java will give back unused memory by itself over time. (Installing a Java JDK from adoptium.net, rather than the JRE, lets the console do it right away.)'); } return; }
+    const before = this.ram;
+    execFile(jcmd, [String(pid), 'GC.run'], { windowsHide: true, timeout: 60000 }, err => {
+      if (err) return this.info('Memory saver: could not ask Java to free memory (' + String(err.message).split('\n')[0] + ').');
+      setTimeout(() => { const gb = b => b ? (b / 2 ** 30).toFixed(1) + ' GB' : '?'; this.info(`Memory saver: freed unused memory while nobody is playing${before && this.ram ? ` (${gb(before)} → ${gb(this.ram)})` : ''}.`); }, 15000);
+    });
+  }
+  async goToSleep() {
+    if (this.sleepPending) return;
+    this.sleepPending = true; this.emptySince = null;
+    this.info(`Nobody has played for ${this.idle.sleepMinutes} minutes, so the server is going to sleep. It wakes up when someone tries to join.`);
+    await this.stop();
+  }
+  async enterSleep() {
+    const props = readProps(this.dir), port = +(props['server-port'] || 25565), addr = this.s.address || cfg.discord.address;
+    const sl = new Sleeper({ port, host: props['server-ip'] || undefined, version: this.mcVersion || '1.21.1', maxPlayers: +(props['max-players'] || 20), icon: serverIcon(this.dir),
+      motd: `💤 ${this.s.name} is sleeping - join to wake it up`, wakeText: '⏰ Waking the server up! Try joining again in about 4 minutes.', wakingText: '⏰ The server is already waking up. Try again in a minute or two.',
+      allowed: wakePolicy(this.dir, props), onWake: name => this.wake(name) });
+    try { await sl.start(); } catch (e) { this.info(`Sleep mode: couldn't listen on port ${port} (${e.code || e.message}), so the server is just off.`); this.s.asleep = false; save(); return this.setState('stopped'); }
+    this.sleeper = sl; this.s.asleep = true; save(); this.setState('sleeping'); this.pushStatus(true);
+    this.info(`💤 Sleeping. Anyone who tries to join${addr ? ` ${addr}` : ''} wakes it up.`);
+    discord('sleep', this.s, `Nobody played for ${this.idle.sleepMinutes} minutes, so it's sleeping to save power.\nJust join${addr ? ` \`${addr}\`` : ''} to wake it up (takes a few minutes), or use \`/start\`.`, `💤 ${this.s.name} is sleeping`);
+  }
+  async leaveSleep() { if (!this.sleeper) return; const sl = this.sleeper; this.sleeper = null; this.s.asleep = false; save(); await sl.close(); }
+  wake(name) {
+    this.info(`⏰ ${name} tried to join, so the server is waking up.`);
+    activity.add({ who: `${name} (joined while asleep)`, action: 'wake server', server: this.s.name });
+    discord('sleep', this.s, `**${name}** tried to join, so it's starting up. Back in a few minutes!`, `⏰ ${this.s.name} is waking up`);
+    this.start().catch(e => this.info(e.message));
   }
 
   async start() {
     if (this.child || this.busy === 'install') return;
+    if (this.sleeper) await this.leaveSleep();         // hand the port back to the real server
     try { fs.writeFileSync(path.join(this.dir, 'eula.txt'), 'eula=true\n'); } catch {}
     const want = this.s.customCmd ? null : wantedNeoForge(this.dir);
     if (want && !exists(path.join(this.dir, 'libraries/net/neoforged/neoforge', want, WIN ? 'win_args.txt' : 'unix_args.txt'))) {
@@ -333,6 +394,7 @@ class Mc {
     if (tcmd) setTimeout(() => this.quiet(tcmd), 600);
   }
   async stop(reason) {
+    if (this.state === 'sleeping') { await this.leaveSleep(); this.info('Sleep mode ended. The server is off.'); this.setState('stopped'); this.pushStatus(true); return; }
     if (!this.child) return;
     this.stopping = true; this.setState('stopping'); this.autoRestartBlocked = true;
     if (reason) { this.write(`say ${reason}`); await sleep(1000); }
@@ -344,6 +406,10 @@ class Mc {
   kill() { if (!this.child || this.child.pending) return; if (this.child.isHost) { this.stopping = true; return this.child.kill(); } const pid = this.child.pid; this.stopping = true; if (WIN) run('taskkill', ['/PID', String(pid), '/T', '/F']); else try { this.child.kill('SIGKILL'); } catch {} }
   // stop, back up while the server is off (the safest time), start again
   async dailyRestart() {
+    if (this.state === 'sleeping') {         // nothing to restart; just take the backup
+      if (this.s.backup?.onDailyRestart !== false) { try { await this.backup('daily'); } catch (e) { this.info('Daily backup failed: ' + e.message); } }
+      return;
+    }
     this.info('Daily restart: stopping, backing up, starting again.');
     this.restarting = true; this.stats.count('restarts'); discord('daily', this.s, 'Saving, backing up and restarting. Back in a few minutes!');
     await this.stop('Daily restart. Back in a few minutes!');
@@ -358,6 +424,7 @@ class Mc {
     const wasStopping = this.stopping; this.child = null; this.players.clear(); this.ram = this.cpu = this.tps = this.mspt = null; this.lagCount = 0; this.lagAlerted = false;
     const up = this.startedAt ? Math.round((Date.now() - this.startedAt) / 60000) : 0;
     this.startedAt = this.readyAt = null;
+    if (this.sleepPending) { this.sleepPending = false; if (wasStopping || code === 0) { this.info(`Server stopped (code ${code}).`); return this.enterSleep(); } }
     if (wasStopping || code === 0) { this.info(`Server stopped (code ${code}).`); this.setState('stopped'); if (!this.restarting) discord('stop', this.s, `Stopped after ${up} min.`); return; }
     this.restarting = false; this.stats.count('crashes');
     let why = null; try { why = crash.explain(this.dir, since - 5000); } catch {}
@@ -746,6 +813,7 @@ async function checkUpdates(p, announce = true) {
   return p.latestInfo;
 }
 async function checkAllUpdates() { for (const p of procs.values()) { try { await checkUpdates(p); } catch (e) { p.latestInfo = { ...(p.latestInfo || {}), error: e.message, checkedAt: Date.now() }; } } }
+setInterval(() => { for (const p of procs.values()) try { p.idleTick(); } catch (e) { console.log('idle check: ' + e.message); } }, Math.min(15000, IDLE_UNIT / 4));
 setTimeout(checkAllUpdates, 60000); setInterval(checkAllUpdates, 6 * 3600000);
 
 // ---------- disk space watch ----------
@@ -828,7 +896,8 @@ async function reattachServers() {
     discord('crash', null, `The Server Console crashed and started itself again.${kept.length ? `\nKept running: ${kept.map(p => p.s.name).join(', ')}` : ''}${back.length ? `\nServers restarted: ${back.map(p => p.s.name).join(', ')}` : ''}${err ? `\n**Error:** ${err}` : ''}`, 'Server Console restarted after a crash');
   } else { try { fs.unlinkSync(RESTARTS); } catch {} }
   setTimeout(() => {
-    for (const p of procs.values()) if (!p.child && (back.includes(p) || p.s.autoStart)) {
+    for (const p of procs.values()) if (!p.child && p.s.asleep && !back.includes(p)) p.enterSleep();     // was asleep when the console closed
+    for (const p of procs.values()) if (!p.child && !p.s.asleep && (back.includes(p) || p.s.autoStart)) {
       p.info(back.includes(p) ? (planned ? 'Starting again after the console update.' : 'Starting again after the console restarted.') : 'Starting automatically because the console just opened.');
       p.start().catch(e => p.info(e.message));
     }
@@ -1015,7 +1084,7 @@ function json(res, code, obj) { res.writeHead(code, { 'content-type': 'applicati
 function body(req, limit = 2e6) { return new Promise((res, rej) => { let b = ''; req.on('data', d => { b += d; if (b.length > limit) { rej(new Error('Too large')); req.destroy(); } }); req.on('end', () => { try { res(b ? JSON.parse(b) : {}); } catch { rej(new Error('Bad JSON')); } }); }); }
 function serverInfo(s) {
   const p = procs.get(s.id), a = findArgsFile(s.dir), props = readProps(s.dir);
-  return { ...s, status: p.status(), loader: a ? `${a.loader} ${a.version}` : (findJar(s.dir) || null), eula: /eula\s*=\s*true/i.test((() => { try { return fs.readFileSync(path.join(s.dir, 'eula.txt'), 'utf8'); } catch { return ''; } })()), ram: readRam(s.dir) || s.ramGB || null, props, folderOk: exists(s.dir) };
+  return { ...s, idle: p.idle, jcmd: !!p.jcmd(), status: p.status(), loader: a ? `${a.loader} ${a.version}` : (findJar(s.dir) || null), eula: /eula\s*=\s*true/i.test((() => { try { return fs.readFileSync(path.join(s.dir, 'eula.txt'), 'utf8'); } catch { return ''; } })()), ram: readRam(s.dir) || s.ramGB || null, props, folderOk: exists(s.dir) };
 }
 function addServer(name, dir) {
   dir = path.resolve(dir);
@@ -1120,6 +1189,13 @@ R('PUT', '/api/servers/(\\w+)', async (req, res, url, [id]) => {
   }
   procs.get(id).pushStatus(true); if ('name' in b) refreshBot(); logAct(webWho(req), 'change settings', s);
   if ('autoRestart' in b) s.autoRestart = !!b.autoRestart;
+  if (b.idle && typeof b.idle === 'object') {
+    const I = { ...IDLE_DEFAULTS, ...(s.idle || {}) };
+    for (const k of ['memSaver', 'sleep']) if (k in b.idle) I[k] = !!b.idle[k];
+    for (const k of ['trimMinutes', 'sleepMinutes']) if (k in b.idle) { const n = Math.round(+b.idle[k]); if (!(n >= 1 && n <= 1440)) throw new Error('Pick between 1 and 1440 minutes.'); I[k] = n; }
+    if (!I.sleep && s.asleep) { const p = procs.get(s.id); if (p) p.stop(); }
+    s.idle = I;
+  }
   if ('autoStart' in b) {
     s.autoStart = !!b.autoStart;
     // two servers on the same port can't both start: keep only this one

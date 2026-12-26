@@ -40,6 +40,8 @@ See [CHANGELOG.md](CHANGELOG.md) for what changed.
 - **Updates itself** from GitHub (Dashboard settings → Console updates), downloading only the
   files that changed. Tell-me or automatic mode, with Undo. **Zero downtime:** servers run in a
   small keeper program (`lib/host.js`) and keep running while the console restarts.
+- **Sleep mode and idle memory saver** (Server settings → When nobody is playing): stop an empty
+  server and wake it when someone tries to join, and give unused memory back while it's empty.
 - **Daily summary** in Discord, every morning (Dashboard settings → Daily summary): for each
   server, who played and for how long, the peak and new players, uptime and crashes,
   average and lowest TPS, backups, disk space and pack version. `/summary` shows it so far.
@@ -174,7 +176,7 @@ No packages: `node server.js` runs it. `lib/discord.js` (webhooks and messages),
 `lib/bot.js` (Discord bot over Node's built-in WebSocket), `lib/crash.js` (crash
 explanations), `lib/health.js` (disk, Java, playit), `lib/activity.js` (activity log),
 `lib/backupcheck.js` (checks each backup), `lib/packs.js` (new versions, downloads),
-`lib/updater.js` (applying and rolling back pack updates), `lib/ftb.js` (building FTB versions), `lib/whitelist.js` (whitelist and sign-ups), `lib/stats.js` (daily summary), `lib/selfupdate.js` (updating the console itself), `lib/rcon.js`, `lib/runstate.js`.
+`lib/updater.js` (applying and rolling back pack updates), `lib/ftb.js` (building FTB versions), `lib/whitelist.js` (whitelist and sign-ups), `lib/stats.js` (daily summary), `lib/selfupdate.js` (updating the console itself), `lib/sleeper.js` (sleep mode), `lib/rcon.js`, `lib/runstate.js`.
 
 Tests run the console against a pretend Minecraft server (`test/fakemc.js`) and a pretend
 Discord (`test/mockdiscord.js`), no real Discord or Minecraft needed:
@@ -189,6 +191,7 @@ Discord (`test/mockdiscord.js`), no real Discord or Minecraft needed:
 - `node test/whitelist.js` — /whitelist, /signup with approve buttons and DMs, sign-up modes
 - `node test/summary.js` — the daily summary's numbers, a console restart, the automatic post
 - `node test/scan.js` — finding servers in a folder
+- `node test/sleep.js` — sleep mode (with a small Minecraft client) and the idle memory saver
 - `node test/selfrestart-legacy.js` — the same, for servers started without a keeper
 - `node test/selfupdate.js` — the console updating itself from a pretend GitHub, Undo, bad downloads
 
