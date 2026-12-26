@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.8.0 — public alerts channel, version in the top bar
+
+- **Public alerts channel** (Dashboard settings → Discord → *Public alerts channel webhook*): a
+  player-friendly feed with server up / stopped / down, daily restarts, sleeping and waking,
+  and the daily summary. Crashes only say it went down (and whether it's restarting), without
+  the details; the summary leaves out disk space and backups. Each kind can be switched off.
+  Your admin alerts channel keeps everything.
+- **The Server Console version is shown next to its name** at the top of every page, with a
+  **🆕 Update ready** badge when a new version is waiting (click it to install).
+- Saving only some Discord settings no longer switches off the alert ticks.
+- Fixed: the **Live console** on the Overview tab grew with every line instead of staying a
+  small box that scrolls.
+
 ## 1.7.0 — player role on approval
 
 - **Give approved players a Discord role** (Dashboard settings → Discord bot → *Give approved

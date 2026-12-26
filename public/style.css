@@ -73,12 +73,12 @@ main{max-width:1240px;margin:0 auto;padding:20px max(16px,3vw) 60px}
 
 /* console */
 .term{background:var(--code);color:var(--codeink);border-radius:10px;border:3px solid var(--dirt2);display:flex;flex-direction:column;overflow:hidden}
-.term .out{font:13px/1.5 "JetBrains Mono",Consolas,monospace;padding:12px 14px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;flex:1}
+.term .out{font:13px/1.5 "JetBrains Mono",Consolas,monospace;padding:12px 14px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;flex:1;min-height:0}
 .term .out div.err{color:#ff9e8f}.term .out div.warn{color:#f2d36b}.term .out div.cmd{color:#8fd8ff}.term .out div.info{color:#b4f08f;font-weight:600}.term .out div.chat{color:#fff}
 .term form{display:flex;gap:8px;padding:8px;background:#ffffff0d;border-top:1px solid #ffffff1a}
 .term input{background:#0008;color:#fff;border-color:#ffffff2a;font-family:"JetBrains Mono",monospace;font-size:15px}
 .big .out{height:min(62vh,640px);overscroll-behavior:contain;flex:none;min-height:0}
-.small .out{height:210px}
+.small .out{height:260px;flex:none;min-height:0;overscroll-behavior:contain}
 .filters{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
 
 /* lists */
@@ -145,3 +145,6 @@ body.fit main{padding-bottom:14px}
 .pill.sleeping b{background:#9db4ff;box-shadow:0 0 0 3px #9db4ff44}
 fieldset.idle{border:2px solid var(--line,#0001);border-radius:10px;padding:10px 14px 12px;margin:6px 0}
 fieldset.idle legend{font-weight:700;padding:0 6px}
+
+.logo .ver{font:600 12px/1 inherit;color:#f5ede2b3;background:#ffffff1a;border-radius:999px;padding:4px 8px;margin-left:10px;vertical-align:middle;letter-spacing:.02em}
+.logo .upd{margin-left:8px;min-height:28px;padding:4px 10px;font-size:13px;background:#8ef06a;color:#173b0b;border:0}

@@ -195,6 +195,17 @@ Discord (`test/mockdiscord.js`), no real Discord or Minecraft needed:
 - `node test/selfrestart-legacy.js` — the same, for servers started without a keeper
 - `node test/selfupdate.js` — the console updating itself from a pretend GitHub, Undo, bad downloads
 
+## Version numbers
+
+Versions look like **1.8.0**:
+
+- **First number**: big releases (major changes).
+- **Second number**: smaller updates with new features (up to 99).
+- **Third number**: bug fixes only.
+
+The running version is shown next to "Server Console" at the top of every page, and the
+changes in each version are in [CHANGELOG.md](CHANGELOG.md).
+
 ## License
 
 MIT, see [LICENSE](LICENSE). Free to use, change and share, with no warranty.

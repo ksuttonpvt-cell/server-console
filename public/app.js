@@ -56,8 +56,18 @@ function renderAuth(first) {
 
 // ---------------- shell ----------------
 const TABS = [['overview', 'Overview'], ['console', 'Console'], ['players', 'Players'], ['backups', 'Backups'], ['updates', 'Updates'], ['health', 'Health & problems'], ['files', 'Files'], ['settings', 'Server settings']];
+// the console's version, shown next to its name, with a badge when an update is ready
+function verBadge() {
+  const v = S.cv; if (!v) return '<span class="ver" id="ver"></span>';
+  const up = v.available ? `<button class="sm upd" id="verup" title="See what's new and install it">🆕 ${esc(v.latest && v.latest !== v.version ? v.latest : 'Update')} ready</button>` : '';
+  return `<span class="ver" id="ver" title="Server Console version">v${esc(v.version)}</span>${up}`;
+}
+async function loadVersion() {
+  try { const c = await api('GET', '/api/console-update'); S.cv = { version: c.version, available: !!(c.last && c.last.available), latest: c.last && c.last.latest }; } catch { return; }
+  const b = $('#verbox'); if (b) { b.innerHTML = verBadge(); $('#verup') && ($('#verup').onclick = () => renderGlobal()); }
+}
 function topBar() {
-  return `<div class="top"><div class="logo"><i></i>Server Console</div>
+  return `<div class="top"><div class="logo"><i></i>Server Console<span id="verbox">${verBadge()}</span></div>
     ${S.servers.length ? `<label class="sr" style="display:contents"><select id="pick" aria-label="Choose server">${S.servers.map(s => `<option value="${esc(s.id)}" ${s.id === S.cur ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>` : ''}
     <button class="sm" id="addSrv">+ Add server</button><button class="sm" id="gset">Dashboard settings</button><button class="sm" id="logout">Log out</button></div>`;
 }
@@ -65,6 +75,8 @@ function bindTop() {
   $('#pick') && ($('#pick').onchange = e => openServer(e.target.value));
   $('#addSrv').onclick = () => renderWizard();
   $('#gset').onclick = () => renderGlobal();
+  $('#verup') && ($('#verup').onclick = () => renderGlobal());
+  if (!S.cvAt || Date.now() - S.cvAt > 60000) { S.cvAt = Date.now(); loadVersion(); }
   $('#logout').onclick = tryIt(async () => { await api('POST', '/api/logout'); boot(); });
 }
 function openServer(id) {
@@ -564,6 +576,8 @@ async function renderGlobal() {
     <label>Live status channel webhook<input id="swh" value="${esc(j.discord.statusWebhook || '')}" placeholder="https://discord.com/api/webhooks/… (#server-status)" autocomplete="off"><span class="hint">One message per server that updates itself every minute: online/offline, players, TPS, version.</span></label>
     <label class="chk"><input type="checkbox" id="live" ${j.discord.liveStatus ? 'checked' : ''}>Keep a live status message</label>
     <label>Alerts channel webhook<input id="wh" value="${esc(j.discord.webhook)}" placeholder="https://discord.com/api/webhooks/… (#server-alerts)" autocomplete="off"><span class="hint">Separate messages for the events ticked below. Can be the same channel.</span></label>
+    <label>Public alerts channel webhook (optional)<input id="pwh" value="${esc(j.discord.publicWebhook || '')}" placeholder="https://discord.com/api/webhooks/… (a channel players can see)" autocomplete="off"><span class="hint">A player-friendly feed: no crash details, backups, disk space or sign-ups. Use it if your alerts channel is admin-only.</span></label>
+    <div class="grid">${[['start', 'Server is up'], ['stop', 'Server stopped'], ['crash', 'Server went down (no details)'], ['daily', 'Daily restart'], ['sleep', 'Sleeping and waking up'], ['summary', 'Daily summary']].map(([k, n]) => `<label class="chk"><input type="checkbox" data-pev="${k}" ${(j.discord.publicEvents || {})[k] !== false ? 'checked' : ''}>Public: ${n}</label>`).join('')}</div>
     <label>Join address<input id="addr" value="${esc(j.discord.address || '')}" placeholder="bloom.playit.plus"><span class="hint">Shown in Discord so players know where to connect.</span></label>
     <label>Warn me when free disk space drops below (GB)<input id="minfree" type="number" min="1" value="${esc(j.health?.minFreeGB ?? 20)}"></label>
     <div class="grid">${EVENTS.map(([k, n]) => `<label class="chk"><input type="checkbox" data-ev="${k}" ${j.discord.events?.[k] ? 'checked' : ''}>${n}</label>`).join('')}</div>
@@ -607,8 +621,8 @@ async function renderGlobal() {
   <p class="mute" style="text-align:center;font-size:13px">Server Console ${esc(j.version || '')}</p></main>`;
   bindTop();
   $('#back').onclick = () => S.servers.length ? openServer(S.cur || S.servers[0].id) : renderWizard();
-  $('#dset').onsubmit = tryIt(async e => { e.preventDefault(); const events = {}; $$('[data-ev]').forEach(c => events[c.dataset.ev] = c.checked);
-    await api('PUT', '/api/settings', { discord: { webhook: $('#wh').value, statusWebhook: $('#swh').value, address: $('#addr').value, liveStatus: $('#live').checked, events }, health: { minFreeGB: +$('#minfree').value } }); toast('Discord settings saved'); });
+  $('#dset').onsubmit = tryIt(async e => { e.preventDefault(); const events = {}, publicEvents = {}; $$('[data-ev]').forEach(c => events[c.dataset.ev] = c.checked); $$('[data-pev]').forEach(c => publicEvents[c.dataset.pev] = c.checked);
+    await api('PUT', '/api/settings', { discord: { webhook: $('#wh').value, statusWebhook: $('#swh').value, publicWebhook: $('#pwh').value, publicEvents, address: $('#addr').value, liveStatus: $('#live').checked, events }, health: { minFreeGB: +$('#minfree').value } }); toast('Discord settings saved'); });
   $('#wtest').onclick = tryIt(async () => { const w = $('#wh').value || $('#swh').value; if (!w) throw new Error('Paste a webhook URL first.'); await api('POST', '/api/discord-test', { webhook: w }); toast('Test message sent. Check your Discord channel.'); });
   $('#cuf').onsubmit = tryIt(async e => { e.preventDefault(); await api('PUT', '/api/settings', { selfUpdate: { mode: $('#cumode').value, time: $('#cutime').value } }); toast('Saved'); });
   $('#cucheck').onclick = tryIt(async () => { $('#custate').textContent = 'Checking GitHub…'; await api('POST', '/api/console-update/check'); drawCU(await api('GET', '/api/console-update')); });
@@ -636,7 +650,7 @@ function renderWizard(step = 1) {
     <div class="choices">${[['scan', 'Find servers in a folder', 'Point to the folder where you keep your servers, like "E:\\MC Servers". The console finds every server inside and adds the ones you pick.'], ['folder', 'Server already on this PC', 'Point to the folder of a server you already run, like your All the Mods 10 server. Nothing is moved or changed.'], ['upload', 'Upload a server pack zip', 'Downloaded "Server Files" zip from CurseForge or Modrinth. The dashboard unzips it into its servers folder.'], ['zip', 'Zip already on this PC', 'Same as upload, but pick the zip from this computer (faster for big files).']].map(([k, n, d]) => `<button type="button" class="choice" data-src="${k}" aria-pressed="${W.src === k}"><b>${n}</b><span>${d}</span></button>`).join('')}</div>
     <div class="card stack" style="margin-top:16px" id="srcbox"></div>`;
   else if (step === 2) body = `<h1>Set up ${esc(W.server.name)}</h1>${stepsBar}<div id="setup"><p class="empty">Checking the server folder…</p></div>`;
-  app.innerHTML = `${S.servers.length ? topBar() : '<div class="top"><div class="logo"><i></i>Server Console</div></div>'}<main class="stack">${S.servers.length && step === 1 ? '<div><button class="ghost sm" id="back">← Back</button></div>' : ''}${body}</main>`;
+  app.innerHTML = `${S.servers.length ? topBar() : `<div class="top"><div class="logo"><i></i>Server Console<span id="verbox">${verBadge()}</span></div></div>`}<main class="stack">${S.servers.length && step === 1 ? '<div><button class="ghost sm" id="back">← Back</button></div>' : ''}${body}</main>`;
   if (S.servers.length) bindTop();
   $('#back') && ($('#back').onclick = () => openServer(S.cur || S.servers[0].id));
   if (step === 1) { $$('[data-src]').forEach(b => b.onclick = () => { W.src = b.dataset.src; $$('[data-src]').forEach(x => x.setAttribute('aria-pressed', x === b)); srcBox(); }); srcBox(); }

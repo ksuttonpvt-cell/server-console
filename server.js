@@ -163,10 +163,22 @@ function writeRam(dir, gb) {
 // ---------- Discord ----------
 const ALERT_TITLE = { start: 'Server is UP', stop: 'Server stopped', crash: 'Server crashed', join: 'joined', leave: 'left', backup: 'Backup saved', daily: 'Daily restart', lag: 'Server is lagging', disk: 'Disk space is low', update: 'Pack update', signup: 'Sign-up', sleep: 'Sleep mode' };
 // Posts an alert to the alerts webhook (or the status one if that's all there is).
+// Public alerts: a second channel for players, with only up/down, daily restarts, sleep and the summary.
+const PUBLIC_KEYS = ['start', 'stop', 'crash', 'daily', 'sleep', 'summary'];
 function discord(kind, server, text, title) {
-  const d = cfg.discord, url = d.webhook || d.statusWebhook; if (!url || (kind !== 'backupbad' && !d.events?.[kind])) return;
+  const d = cfg.discord, url = d.webhook || d.statusWebhook;
   const head = title || (server ? `${ALERT_TITLE[kind] || kind} - ${server.name}` : ALERT_TITLE[kind] || 'Dashboard');
-  D.post(url, { username: 'Server Console', embeds: [D.alertEmbed(kind, head, text)] }).catch(e => console.log('Discord alert failed: ' + e.message));
+  if (url && (kind === 'backupbad' || d.events?.[kind])) D.post(url, { username: 'Server Console', embeds: [D.alertEmbed(kind, head, text)] }).catch(e => console.log('Discord alert failed: ' + e.message));
+  publicAlert(kind, server, text, head);
+}
+function publicAlert(kind, server, text, head) {
+  const d = cfg.discord; if (!d.publicWebhook || !server || !PUBLIC_KEYS.includes(kind) || !d.publicEvents?.[kind]) return;
+  if (kind === 'crash') {    // players don't need the crash details
+    const addr = server.address || d.address;
+    head = `Server is DOWN - ${server.name}`;
+    text = server.autoRestart ? `It went down unexpectedly and is restarting by itself. Back in a few minutes${addr ? ' at `' + addr + '`' : ''}.` : 'It went down unexpectedly. An admin has been told and will look at it.';
+  }
+  D.post(d.publicWebhook, { username: server.name, embeds: [D.alertEmbed(kind, head, text)] }).catch(e => console.log('Public Discord alert failed: ' + e.message));
 }
 
 // ---------- server process manager ----------
@@ -787,10 +799,13 @@ function summaryEmbeds(list = [...procs.values()]) {
   });
 }
 async function sendSummary(who = 'Server Console') {
-  const url = cfg.discord.webhook || cfg.discord.statusWebhook;
-  if (!url) throw new Error('Add a Discord webhook first (Dashboard settings → Discord).');
+  const url = cfg.discord.webhook || cfg.discord.statusWebhook, pub = cfg.discord.publicWebhook && cfg.discord.publicEvents?.summary !== false ? cfg.discord.publicWebhook : '';
+  if (!url && !pub) throw new Error('Add a Discord webhook first (Dashboard settings → Discord).');
   if (!procs.size) throw new Error('No servers are set up yet.');
-  await D.post(url, { username: 'Server Console', embeds: summaryEmbeds() });
+  const embeds = summaryEmbeds();
+  if (url) await D.post(url, { username: 'Server Console', embeds });
+  // players get it without the admin-only parts
+  if (pub) await D.post(pub, { username: 'Server Console', embeds: embeds.map(e => ({ ...e, fields: e.fields.filter(f => !['Disk', 'Backups', 'Updates'].includes(f.name)) })) }).catch(e => console.log('Public summary failed: ' + e.message));
   for (const p of procs.values()) p.stats.reset();
   cfg.summary.lastSent = new Date().toDateString(); save(); activity.add({ who, action: 'daily summary posted' });
 }
@@ -1283,8 +1298,10 @@ R('PUT', '/api/settings', async (req, res) => {
   if (b.discord) {
     const hook = k => { const v = String(b.discord[k] ?? cfg.discord[k] ?? '').trim(); if (v && !D.validUrl(v)) throw new Error('That is not a Discord webhook URL: ' + k); return v; };
     const statusHook = hook('statusWebhook'), changed = statusHook !== cfg.discord.statusWebhook;
-    cfg.discord = { webhook: hook('webhook'), statusWebhook: statusHook, address: String(b.discord.address ?? cfg.discord.address ?? '').trim(),
-      liveStatus: b.discord.liveStatus !== undefined ? !!b.discord.liveStatus : cfg.discord.liveStatus, events: Object.fromEntries(EVENT_KEYS.map(k => [k, !!b.discord.events?.[k]])) };
+    const pub = b.discord.publicEvents || cfg.discord.publicEvents || {};
+    cfg.discord = { webhook: hook('webhook'), statusWebhook: statusHook, publicWebhook: hook('publicWebhook'), address: String(b.discord.address ?? cfg.discord.address ?? '').trim(),
+      liveStatus: b.discord.liveStatus !== undefined ? !!b.discord.liveStatus : cfg.discord.liveStatus, events: Object.fromEntries(EVENT_KEYS.map(k => [k, b.discord.events ? !!b.discord.events[k] : !!cfg.discord.events?.[k]])),
+      publicEvents: Object.fromEntries(PUBLIC_KEYS.map(k => [k, pub[k] !== false])) };
     if (changed) for (const s of cfg.servers) s.discordStatusId = ''; // a new channel gets new status messages
     for (const p of procs.values()) { p.statusSentAt = 0; p.pushStatus(true); }
   }
