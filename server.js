@@ -10,6 +10,7 @@ const packs = require('./lib/packs'), updater = require('./lib/updater'), ftb = 
 const { DayStats, summaryEmbed } = require('./lib/stats');
 const { SelfUpdater } = require('./lib/selfupdate');
 const { HostChild } = require('./lib/host');
+const winstats = require('./lib/winstats');
 const { Sleeper, wakePolicy, serverIcon } = require('./lib/sleeper');
 const IDLE_UNIT = Number(process.env.MCD_IDLE_UNIT_MS) || 60000;     // one minute (tests make it shorter)
 const IDLE_DEFAULTS = { memSaver: false, trimMinutes: 10, sleep: false, sleepMinutes: 30 };
@@ -301,11 +302,11 @@ class Mc {
       motd: `💤 ${this.s.name} is sleeping - join to wake it up`, wakeText: '⏰ Waking the server up! Try joining again in about 4 minutes.', wakingText: '⏰ The server is already waking up. Try again in a minute or two.',
       allowed: wakePolicy(this.dir, props), onWake: name => this.wake(name) });
     try { await sl.start(); } catch (e) { this.info(`Sleep mode: couldn't listen on port ${port} (${e.code || e.message}), so the server is just off.`); this.s.asleep = false; save(); return this.setState('stopped'); }
-    this.sleeper = sl; this.s.asleep = true; save(); this.setState('sleeping'); this.pushStatus(true);
+    this.sleeper = sl; this.s.asleep = true; this.sleptAt = this.sleptAt || Date.now(); save(); this.setState('sleeping'); this.pushStatus(true);
     this.info(`💤 Sleeping. Anyone who tries to join${addr ? ` ${addr}` : ''} wakes it up.`);
     discord('sleep', this.s, `Nobody played for ${this.idle.sleepMinutes} minutes, so it's sleeping to save power.\nJust join${addr ? ` \`${addr}\`` : ''} to wake it up (takes a few minutes), or use \`/start\`.`, `💤 ${this.s.name} is sleeping`);
   }
-  async leaveSleep() { if (!this.sleeper) return; const sl = this.sleeper; this.sleeper = null; this.s.asleep = false; save(); await sl.close(); }
+  async leaveSleep() { if (!this.sleeper) return; const sl = this.sleeper; this.sleeper = null; this.sleptAt = null; this.s.asleep = false; save(); await sl.close(); }
   wake(name) {
     this.info(`⏰ ${name} tried to join, so the server is waking up.`);
     activity.add({ who: `${name} (joined while asleep)`, action: 'wake server', server: this.s.name });
@@ -323,7 +324,7 @@ class Mc {
       if (!await this.install(want)) return;
     }
     const myPort = readProps(this.dir)['server-port'] || '25565';
-    const clash = [...procs.values()].find(o => o !== this && o.child && (readProps(o.dir)['server-port'] || '25565') === myPort);
+    const clash = [...procs.values()].find(o => o !== this && (o.child || o.sleeper) && (readProps(o.dir)['server-port'] || '25565') === myPort);
     if (clash) { this.info(`"${clash.s.name}" is already running on port ${myPort}. Stop it first, or give this server a different port in Server settings.`); return this.setState('stopped'); }
     let plan = this.launchPlan();
     if (!plan) { const ok = await this.install(); if (!ok) return; plan = this.launchPlan(); }
@@ -339,7 +340,8 @@ class Mc {
       catch (e) { this.child = null; this.info(`Could not start: ${e.message}. Is Java 21 installed? Set the Java path in Server settings.`); return this.setState('stopped'); }
     } else child = spawn(plan.cmd, plan.args, { cwd: this.dir, shell: !!plan.shell, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     this.child = child; this.startedAt = Date.now(); this.readyAt = null; this.stopping = false; this.setState('starting');
-    runState.setChild(this.s.id, child.pid, { hint: plan.label, keeper: !!child.isHost });
+    this.directJava = !plan.shell;
+    runState.setChild(this.s.id, child.pid, { hint: plan.label, keeper: !!child.isHost, direct: this.directJava });
     this.wire(child);
   }
   wire(child) {
@@ -354,12 +356,14 @@ class Mc {
     this.child = child; this.startedAt = child.startedAt; this.stopping = false;
     for (const [kind, l] of child.backlog.slice(-300)) this.push(l, kind);       // show recent output, without re-announcing it
     this.loader = this.loader || findArgsFile(this.dir)?.loader || (wantedNeoForge(this.dir) ? 'neoforge' : null);
-    runState.setChild(this.s.id, child.pid, { keeper: true });
+    this.directJava = !this.s.customCmd;
+    runState.setChild(this.s.id, child.pid, { keeper: true, direct: this.directJava });
     this.wire(child);
     if (child.ready) { this.readyAt = Date.now(); this.setState('running'); setTimeout(() => this.poll(), 1500); } else { this.readyAt = null; this.setState('starting'); }
     this.info('Reconnected to the running server. It kept running while the console restarted.');
   }
   line(l, kind) {
+    if (/Saved the game|All dimensions are saved/.test(l)) this.savedAt = Date.now();
     if (Date.now() < this.suppressUntil && POLL_RE.test(l)) return this.parsePoll(l);
     this.push(l, kind); this.parsePoll(l);
     let m;
@@ -418,8 +422,8 @@ class Mc {
   kill() { if (!this.child || this.child.pending) return; if (this.child.isHost) { this.stopping = true; return this.child.kill(); } const pid = this.child.pid; this.stopping = true; if (WIN) run('taskkill', ['/PID', String(pid), '/T', '/F']); else try { this.child.kill('SIGKILL'); } catch {} }
   // stop, back up while the server is off (the safest time), start again
   async dailyRestart() {
-    if (this.state === 'sleeping') {         // nothing to restart; just take the backup
-      if (this.s.backup?.onDailyRestart !== false) { try { await this.backup('daily'); } catch (e) { this.info('Daily backup failed: ' + e.message); } }
+    if (this.state === 'sleeping') {         // nothing to restart; back up if people played since the last backup
+      if (this.s.backup?.onDailyRestart !== false && (this.lastBackup || 0) < (this.sleptAt || Date.now())) { try { await this.backup('daily'); } catch (e) { this.info('Daily backup failed: ' + e.message); } }
       return;
     }
     this.info('Daily restart: stopping, backing up, starting again.');
@@ -454,15 +458,18 @@ class Mc {
   }
 
   async sample() {
+    if (this.sampling) return;            // the last reading is still going: don't pile up
+    this.sampling = true;
+    try { await this.sampleNow(); } finally { this.sampling = false; }
+  }
+  async sampleNow() {
     const now = Date.now();
     if (this.child && this.child.pid) {
       const pid = this.child.pid;
       try {
         if (WIN) {
-          // sums the process and everything it started (covers startserver.bat -> java)
-          const ps = `$all=Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId; $ids=@(${pid}); $i=0; while($i -lt $ids.Count){ $ids += @($all | ?{ $_.ParentProcessId -eq $ids[$i] } | %{ $_.ProcessId }); $i++ }; $ws=0; $ms=0; foreach($x in $ids){ $p=Get-Process -Id $x -ErrorAction SilentlyContinue; if($p){ $ws+=$p.WorkingSet64; $ms+=$p.TotalProcessorTime.TotalMilliseconds } }; "$ws $ms"`;
-          const r = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps]);
-          const [ws, ms] = r.out.trim().split(/\s+/).map(Number);
+          // java started directly (the usual way): just that process; a start script: it and everything it started
+          const [ws, ms] = await winstats.procStats(pid, !this.directJava);
           if (ws) { this.ram = ws; this.cpuFrom(ms, now); }
         } else {
           const kids = {}; for (const d of fs.readdirSync('/proc')) { if (!/^\d+$/.test(d)) continue; try { const pp = +fs.readFileSync(`/proc/${d}/stat`, 'utf8').split(') ')[1].split(' ')[1]; (kids[pp] = kids[pp] || []).push(+d); } catch {} }
@@ -473,7 +480,7 @@ class Mc {
       } catch {}
     }
     const sys = sysNow || sysStats();
-    this.stats.tick(this.state === 'running', now - this.lastTick); this.lastTick = now;
+    this.stats.tick(this.state === 'running' || this.state === 'sleeping', now - this.lastTick); this.lastTick = now;   // asleep counts as available: joining wakes it
     if (now - this.lastStatsSave > 5 * 60000) { this.lastStatsSave = now; this.stats.save(); }
     this.pushStatus(false);
     const pt = { t: now, players: this.child ? this.players.size : null, tps: this.tps, ram: this.ram, cpu: this.cpu, sysCpu: sys.cpu, sysMem: sys.used };
@@ -504,12 +511,13 @@ class Mc {
     const b = this.s.backup || {};
     if (b.everyHours > 0 && this.state === 'running' && !this.busy && Date.now() - this.lastBackup > b.everyHours * 3600000) this.backup('scheduled').catch(() => {});
     const r = this.s.dailyRestart;
-    if (r && this.state === 'running' && !this.busy) {
+    if (r && (this.state === 'running' || this.state === 'sleeping') && !this.busy) {
       const [h, m] = r.split(':').map(Number); const d = new Date(); const target = new Date(d); target.setHours(h, m, 0, 0);
+      if (target - d < -2 * 60000) target.setDate(target.getDate() + 1);   // e.g. 23:55 now and the restart is at 00:05 tomorrow
       const mins = (target - d) / 60000, key = target.toDateString();
       // one warning per threshold, with the real minutes left (checks run every few seconds, so a narrow window could be missed)
       const due = [10, 5, 1].filter(w => mins <= w && mins > 0 && !this.warned[key + w]);
-      if (due.length) { due.forEach(w => this.warned[key + w] = 1); const left = Math.ceil(mins); this.write(`say Daily restart in ${left} minute${left > 1 ? 's' : ''}. Find a safe spot!`); }
+      if (due.length && this.state === 'running') { due.forEach(w => this.warned[key + w] = 1); const left = Math.ceil(mins); this.write(`say Daily restart in ${left} minute${left > 1 ? 's' : ''}. Find a safe spot!`); }
       if (mins <= 0 && mins > -2 && !this.warned[key]) { this.warned[key] = 1; this.dailyRestart().catch(e => this.info('Daily restart failed: ' + e.message)); }
     }
   }
@@ -624,13 +632,18 @@ class Mc {
       if (live) {
         this.info('Backup: pausing auto-save and flushing the world to disk.');
         this.write('save-off'); this.write('save-all flush');
-        const t0 = this.log.length; let ok = false;
-        for (let i = 0; i < 60 && !ok; i++) { await sleep(500); ok = this.log.slice(t0).some(e => /Saved the game|All dimensions are saved/.test(e.line)); }
+        const t0 = Date.now(); let ok = false;
+        for (let i = 0; i < 60 && !ok; i++) { await sleep(500); ok = (this.savedAt || 0) >= t0; }
+        if (!ok) this.info('Backup: the server did not confirm the save within 30 seconds; backing up anyway.');
       }
       const ext = WIN ? 'zip' : 'tar.gz', file = `${world}_${stamp()}_${why}.${ext}`, out = path.join(this.bdir(), file);
       this.info(`Backup: writing ${file}`);
-      const r = await run('tar', WIN ? ['-a', '-c', '-f', out, world] : ['-czf', out, world], { cwd: this.dir });
+      // Leave out lock files: a running server keeps world/session.lock locked, and on Windows the
+      // backup tool can't read it; it then skipped the rest of the world folder (an empty backup).
+      const r = await run('tar', WIN ? ['-a', '-c', '-f', out, '--exclude', '*.lock', world] : ['-czf', out, '--exclude=*.lock', world], { cwd: this.dir });
       if (r.err && !exists(out)) throw new Error('tar failed: ' + (r.errOut || r.err.message));
+      const unread = r.err ? (r.errOut || '').split(/\r?\n/).filter(l => /can't|cannot|denied|failed|error/i.test(l) && !/Error exit delayed/i.test(l)).slice(0, 5) : [];
+      if (unread.length) this.info(`Backup: some files couldn't be read: ${unread.join(' | ')}`);
       const size = fs.statSync(out).size, mb = (size / 1048576).toFixed(0); this.lastBackup = Date.now();
       if (live) { this.write('save-on'); live = false; }   // the world can keep saving while the backup is checked
       this.info(`Backup done: ${file} (${mb} MB). Checking it...`);
@@ -676,8 +689,13 @@ class Mc {
     const world = this.worldName(), cur = path.join(this.dir, world);
     this.busy = 'restore'; this.send({ type: 'status', status: this.status() });
     try {
-      if (exists(cur)) { const moved = `${world}_before-restore_${stamp()}`; fs.renameSync(cur, path.join(this.dir, moved)); this.info(`Restore: current world moved to ${moved}`); }
-      const r = await run('tar', ['-xf', src], { cwd: this.dir }); if (r.err) throw new Error('Extract failed: ' + r.errOut);
+      let moved = null;
+      if (exists(cur)) { moved = `${world}_before-restore_${stamp()}`; fs.renameSync(cur, path.join(this.dir, moved)); this.info(`Restore: current world moved to ${moved}`); }
+      const r = await run('tar', ['-xf', src], { cwd: this.dir });
+      if (r.err || !exists(cur)) {
+        if (moved) { try { if (exists(cur)) fs.rmSync(cur, { recursive: true, force: true }); fs.renameSync(path.join(this.dir, moved), cur); this.info('Restore failed, so your world was put back as it was.'); } catch (e) { this.info(`Restore failed and the world could not be put back automatically: it is in the ${moved} folder.`); } }
+        throw new Error(r.err ? 'Extract failed: ' + r.errOut : `That backup has no "${world}" folder in it.`);
+      }
       this.info(`Restore done from ${file}.`);
     } finally { this.busy = null; this.send({ type: 'status', status: this.status() }); }
   }
@@ -1104,6 +1122,8 @@ setTimeout(startBot, 1000);
 function hashPw(pw, salt = crypto.randomBytes(16).toString('hex')) { return { salt, hash: crypto.scryptSync(String(pw), salt, 32).toString('hex') }; }
 function checkPw(pw) { if (!cfg.auth) return false; const h = hashPw(pw, cfg.auth.salt).hash; return crypto.timingSafeEqual(Buffer.from(h, 'hex'), Buffer.from(cfg.auth.hash, 'hex')); }
 function cookies(req) { const o = {}; (req.headers.cookie || '').split(';').forEach(p => { const i = p.indexOf('='); if (i > 0) o[p.slice(0, i).trim()] = decodeURIComponent(p.slice(i + 1).trim()); }); return o; }
+function pruneSessions() { const now = Date.now(); let n = 0; for (const [k, v] of Object.entries(cfg.sessions || {})) if (!(v > now)) { delete cfg.sessions[k]; n++; } for (const [ip, t] of tries) if (t.until < now && !t.n) tries.delete(ip); if (n) save(); }
+setTimeout(pruneSessions, 5000); setInterval(pruneSessions, 6 * 3600000);
 function authed(req) { const sid = cookies(req).mcd; const s = sid && cfg.sessions[sid]; return !!(s && s > Date.now()); }
 function newSession(res) { const sid = crypto.randomBytes(24).toString('hex'); cfg.sessions[sid] = Date.now() + 30 * 86400000; save(); res.setHeader('Set-Cookie', `mcd=${sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${30 * 86400}`); }
 const tries = new Map();
@@ -1111,7 +1131,7 @@ const tries = new Map();
 // ---------- http ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json' };
 function json(res, code, obj) { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(obj)); }
-function body(req, limit = 2e6) { return new Promise((res, rej) => { let b = ''; req.on('data', d => { b += d; if (b.length > limit) { rej(new Error('Too large')); req.destroy(); } }); req.on('end', () => { try { res(b ? JSON.parse(b) : {}); } catch { rej(new Error('Bad JSON')); } }); }); }
+function body(req, limit = 2e6) { return new Promise((res, rej) => { const parts = []; let n = 0; req.on('data', d => { n += d.length; if (n > limit) { rej(new Error('Too large')); req.destroy(); return; } parts.push(d); }); req.on('end', () => { const b = Buffer.concat(parts).toString('utf8'); try { res(b ? JSON.parse(b) : {}); } catch { rej(new Error('Bad JSON')); } }); }); }
 function serverInfo(s) {
   const p = procs.get(s.id), a = findArgsFile(s.dir), props = readProps(s.dir);
   return { ...s, idle: p.idle, jcmd: !!p.jcmd(), status: p.status(), loader: a ? `${a.loader} ${a.version}` : (findJar(s.dir) || null), eula: /eula\s*=\s*true/i.test((() => { try { return fs.readFileSync(path.join(s.dir, 'eula.txt'), 'utf8'); } catch { return ''; } })()), ram: readRam(s.dir) || s.ramGB || null, props, folderOk: exists(s.dir) };
@@ -1239,6 +1259,7 @@ R('PUT', '/api/servers/(\\w+)', async (req, res, url, [id]) => {
 });
 R('DELETE', '/api/servers/(\\w+)', async (req, res, url, [id]) => {
   const p = srv(id); if (p.child) throw new Error('Stop the server first.');
+  if (p.sleeper) await p.leaveSleep();
   clearInterval(p.statsT); clearInterval(p.pollT); procs.delete(id); cfg.servers = cfg.servers.filter(s => s.id !== id); save(); refreshBot(); logAct(webWho(req), 'remove server', p.s); json(res, 200, { ok: true });
 });
 R('GET', '/api/servers/(\\w+)/java', async (req, res, url, [id]) => {
@@ -1460,6 +1481,6 @@ async function shutdown() {
   console.log('Stopping servers...'); for (const p of procs.values()) if (p.child && p.state === 'running') p.write('say Server Console closing, stopping the server.');
   await Promise.all([...procs.values()].filter(p => p.child).map(p => p.stop()));
   for (const p of procs.values()) { p.stats.everyoneLeft(); p.stats.save(); }
-  runState.markClean(); process.exit(0);
+  winstats.close(); runState.markClean(); process.exit(0);
 }
 process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown); process.on('SIGHUP', shutdown);   // SIGHUP: the window was closed

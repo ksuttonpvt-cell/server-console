@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.8.1 — bug fixes
+
+- **Backups made while the server was running were empty on Windows and marked "damaged".**
+  A running server locks `world/session.lock`; the backup tool couldn't read it and skipped the
+  rest of the world folder. Lock files are now left out of backups (Minecraft recreates them),
+  and any file that can't be read is reported instead of ignored. Backups made during the
+  daily restart (server stopped) were not affected.
+- **Backups now notice when the world has finished saving.** On a busy server (once the console
+  log was full, which ATM10 reaches in minutes) every backup waited 30 seconds and went ahead
+  without the confirmation.
+- **A failed restore puts your world back** instead of leaving the server without one.
+- **Less load on Windows:** memory and CPU readings use one PowerShell that stays open, instead
+  of starting a new one every 8 seconds per server; readings never pile up.
+- **No pings from the bot:** a Discord display name like "@everyone" in a sign-up is shown as
+  text instead of pinging the whole server. Applies to every message the console sends.
+- **Restart times just after midnight** (like 00:05) now get their 10 / 5 / 1 minute warnings.
+- **Sleep mode:** the nightly backup still happens when the server fell asleep after people
+  played; sleeping counts as available (not downtime) in the daily summary; removing a
+  sleeping server frees its port; starting a server whose port another one sleeps on is refused
+  with a clear message.
+- **Files tab:** letters like é, ü and emoji in big files are no longer garbled when saving.
+- **Sign-ups:** a removed player's Minecraft name can be signed up again by someone else.
+- **The bot's invite link asks for Manage Roles**, so the player role works without extra setup.
+- Expired logins are cleaned out of the settings file.
+
 ## 1.8.0 — public alerts channel, version in the top bar
 
 - **Public alerts channel** (Dashboard settings → Discord → *Public alerts channel webhook*): a
