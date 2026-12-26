@@ -179,6 +179,15 @@ function renderTab() {
   controls();
 }
 
+// Upload the log (or the newest crash report) to mclo.gs and show the link to send
+const shareLog = tryIt(async what => {
+  if (!await confirmDlg(what === 'crash' ? 'Share the crash report?' : 'Share the server log?', 'It is uploaded to mclo.gs, the site the Minecraft community uses for help requests, and anyone with the link can read it. IP addresses and passwords are blanked out first.', 'Upload and get a link', 'go')) return;
+  toast('Uploading…');
+  const j = await api('POST', `/api/servers/${S.cur}/share-log`, { what });
+  try { await navigator.clipboard.writeText(j.url); } catch {}
+  prompt('Here is the link (already copied). Paste it in Discord or a help forum:', j.url);
+});
+
 // ---------------- mods ----------------
 // Every mod with its own logo and a few of its items, read from the mod files. Switch mods off/on.
 async function tabMods(m) {
@@ -327,7 +336,7 @@ function fitTerm() {
 addEventListener('resize', () => { if (S.tab === 'console') fitTerm(); else document.body.classList.remove('fit'); });
 function tabConsole(m) {
   const F = [['all', 'Everything'], ['chat', 'Chat & commands'], ['problems', 'Warnings & errors'], ['dash', 'Dashboard messages']];
-  m.innerHTML = `<div class="head2"><div class="filters">${F.map(([k, n]) => `<button class="sm ${S.filter === k ? 'go' : 'ghost'}" data-f="${k}">${n}</button>`).join('')}</div><button class="sm ghost" id="copyLog">Copy log</button></div>${termHtml('logbig', 'big')}
+  m.innerHTML = `<div class="head2"><div class="filters">${F.map(([k, n]) => `<button class="sm ${S.filter === k ? 'go' : 'ghost'}" data-f="${k}">${n}</button>`).join('')}</div><div class="row"><button class="sm ghost" id="shareLog" title="Upload the log to mclo.gs and get a link to send for help">${ic('paper', '🔗')}Share log</button><button class="sm ghost" id="copyLog">Copy log</button></div></div>${termHtml('logbig', 'big')}
   <div class="row" style="margin-top:8px;justify-content:space-between;flex-wrap:nowrap"><p class="mute" style="font-size:13px;margin:0">Scroll the log with your mouse wheel; it stays put while you read and follows new lines again when you scroll back to the bottom. Up and down arrows bring back earlier commands.</p><button class="sm ghost" id="toEnd" hidden>↓ Jump to newest</button></div>`;
   bindTerm('logbig'); fillLog($('#logbig'));
   window.scrollTo(0, 0); fitTerm();
@@ -337,6 +346,7 @@ function tabConsole(m) {
   out.onscroll = () => showEnd(out.scrollHeight - out.scrollTop - out.clientHeight >= 60);
   toEnd.onclick = () => { out.scrollTop = out.scrollHeight; showEnd(false); };
   $$('[data-f]').forEach(b => b.onclick = () => { S.filter = b.dataset.f; tabConsole(m); });
+  $('#shareLog').onclick = () => shareLog('latest');
   $('#copyLog').onclick = tryIt(async () => { await navigator.clipboard.writeText(S.log.filter(passes).map(e => e.line).join('\n')); toast('Log copied'); });
 }
 
@@ -396,10 +406,14 @@ async function tabBackups(m) {
   const s = cur(); m.innerHTML = `<div class="two"><div class="card"><div class="head2"><h2>Backups</h2><button class="go" id="mkb">Back up now</button></div><div class="list" id="blist"><p class="empty">Loading…</p></div></div>
   <form class="card stack" id="bset"><h3>Automatic backups</h3>
     <label>Back up every<select id="bev">${[[0, 'Never (manual only)'], [1, '1 hour'], [2, '2 hours'], [3, '3 hours'], [6, '6 hours'], [12, '12 hours'], [24, '24 hours']].map(([v, n]) => `<option value="${v}" ${(s.backup?.everyHours ?? 6) == v ? 'selected' : ''}>${n}</option>`).join('')}</select><span class="hint">Only while the server is running. The world keeps running during a backup.</span></label>
-    <label>Keep the newest<input id="bkeep" type="number" min="1" max="200" value="${s.backup?.keep ?? 10}"><span class="hint">Older backups are deleted automatically.</span></label>
-    <button class="go">Save</button><p class="mute" style="font-size:13px">Backups are saved in the dashboard's <code>data\\backups</code> folder. For extra safety, copy some to another drive or cloud storage now and then.</p></form></div>`;
+    <label class="chk"><input type="checkbox" id="bskip" ${s.backup?.skipIfIdle !== false ? 'checked' : ''}>Skip automatic backups when nobody has played since the last one</label>
+    <div class="grid"><label>Keep the newest<input id="bkeep" type="number" min="1" max="500" value="${s.backup?.keep ?? 10}"><span class="hint">Normal backups (manual, automatic, daily).</span></label>
+      <label>…and delete them after (days)<input id="bdays" type="number" min="0" max="3650" value="${s.backup?.keepDays ?? 0}"><span class="hint">0 = no age limit. The newest is always kept.</span></label>
+      <label>Before-update backups to keep<input id="bupd" type="number" min="1" max="100" value="${s.backup?.keepUpdates ?? 5}"><span class="hint">Kept separately, so normal backups never push them out.</span></label></div>
+    <label>Also copy each backup to (optional)<input id="bcopy" value="${esc(s.backup?.copyTo || '')}" placeholder="e.g. D:\\Minecraft backups, \\\\NAS\\backups, or a Google Drive / OneDrive folder"><span class="hint">A second copy somewhere else, in case this drive fails. Each copy is checked, and you're told in Discord if copying fails. <span id="bcopystat"></span></span></label>
+    <button class="go">Save</button><p class="mute" style="font-size:13px">Backups are saved in the dashboard's <code>data\\backups</code> folder.</p></form></div>`;
   $('#mkb').onclick = tryIt(async () => { $('#mkb').disabled = true; toast('Backing up and checking… this can take a few minutes for big worlds.'); try { const j = await api('POST', `/api/servers/${S.cur}/backups`); toast(j.check && j.check.state === 'damaged' ? 'The backup is damaged: ' + j.check.detail : 'Backup saved and checked ✓', j.check && j.check.state === 'damaged'); } finally { if ($('#mkb')) $('#mkb').disabled = false; } loadBackups(); });
-  $('#bset').onsubmit = tryIt(async e => { e.preventDefault(); await saveServer({ backup: { everyHours: +$('#bev').value, keep: +$('#bkeep').value } }); toast('Backup schedule saved'); });
+  $('#bset').onsubmit = tryIt(async e => { e.preventDefault(); await saveServer({ backup: { everyHours: +$('#bev').value, keep: +$('#bkeep').value, keepDays: +$('#bdays').value, keepUpdates: +$('#bupd').value, skipIfIdle: $('#bskip').checked, copyTo: $('#bcopy').value } }); toast('Backup settings saved'); });
   loadBackups();
 }
 function checkBadge(b) {
@@ -409,6 +423,7 @@ function checkBadge(b) {
 }
 const loadBackups = tryIt(async () => {
   const j = await api('GET', `/api/servers/${S.cur}/backups`), o = $('#blist'); if (!o) return;
+  const cs = $('#bcopystat'), lc = j.lastCopy; if (cs) cs.innerHTML = lc ? (lc.ok ? `<span class="ok">Last copy ✓ ${esc(fmtDate(lc.at))}</span>` : `<span class="badc">Last copy failed ${esc(fmtDate(lc.at))}: ${esc(lc.error)}</span>`) : '';
   o.innerHTML = j.backups.length ? j.backups.map(b => `<div><div class="grow"><b>${fmtDate(b.time)}</b><div class="mute" style="font-size:13px">${esc(fmtB(b.size))} · ${/_scheduled/.test(b.file) ? 'automatic' : /_daily/.test(b.file) ? 'daily restart' : 'manual'}</div></div>
     ${checkBadge(b)}<a class="btn sm" href="/api/servers/${esc(S.cur)}/backup-file?file=${encodeURIComponent(b.file)}">Download</a><button class="sm yel" data-res="${esc(b.file)}">Restore</button><button class="sm ghost" data-del="${esc(b.file)}" aria-label="Delete backup">Delete</button></div>`).join('')
     : '<p class="empty">No backups yet. Click "Back up now" to make the first one.</p>';
@@ -509,11 +524,12 @@ async function tabHealth(m) {
       ${it.detail ? `<div class="mute" style="font-size:14px">${esc(it.detail)}</div>` : ''}<div style="margin-top:4px"><b>Fix:</b> ${esc(it.fix)}</div></div>
       ${it.action ? `<button class="sm yel" data-act2="${i}" ${running ? 'disabled title="Stop the server first"' : ''}>${esc(it.action.label)}</button>` : ''}</div>`).join('')
     : '<p class="empty">No problems found in the newest crash report or log. 🎉</p>';
+  const share = `<div class="row" style="margin:10px 0 0"><button class="sm ghost" data-share="crash">${ic('paper', '🔗')}Share crash report</button><button class="sm ghost" data-share="latest">${ic('paper', '🔗')}Share log</button><span class="mute" style="font-size:13px">Get a link to send when asking for help.</span></div>`;
   const gb = b => b == null ? '–' : (b / 1073741824).toFixed(1) + ' GB';
   const disk = d => d ? `<div class="row" style="justify-content:space-between"><span>${esc(d.root)}</span><b class="${d.free / 1073741824 < h.minFreeGB ? 'badc' : ''}">${gb(d.free)} free of ${gb(d.total)}</b></div><div class="meter"><i style="width:${(100 - d.free / d.total * 100).toFixed(0)}%"></i></div>` : '<p class="mute">Unknown</p>';
   const javaOk = me.javaNeeded ? h.javas.some(j => j.major === me.javaNeeded) || h.platform !== 'win32' : true;
   m.innerHTML = `<div class="two"><div class="card"><div class="head2"><h2>Problems</h2><span class="mute" style="font-size:13px">${an ? 'From ' + esc(an.source) + (an.time ? ' · ' + esc(fmtDate(an.time)) : '') : ''}</span></div>
-      <div class="list">${prob}</div>
+      <div class="list">${prob}${share}</div>
       ${running && an && an.items.some(i => i.action) ? '<p class="mute" style="font-size:13px">Stop the server to use the fix buttons.</p>' : ''}
       ${pr.disabled.length ? `<h3 style="margin-top:18px">Disabled mods</h3><p class="mute" style="font-size:13px">Moved to the <code>mods-disabled</code> folder. Enable one to move it back.</p><div class="list">${pr.disabled.map(f => `<div><span class="grow mono" style="font-size:14px">${esc(f)}</span><button class="sm" data-en="${esc(f)}" ${running ? 'disabled' : ''}>Enable</button></div>`).join('')}</div>` : ''}</div>
     <div class="stack"><div class="card"><h3>Disk space</h3>${disk(me.disk)}<p class="mute" style="font-size:13px;margin-top:8px">Backups for this server: ${gb(me.backups)}. Discord warns you below ${h.minFreeGB} GB free.</p></div>
@@ -525,6 +541,7 @@ async function tabHealth(m) {
     await api('POST', `/api/servers/${S.cur}/disable-mod`, { file: it.action.file }); toast(`Disabled ${it.action.file}. Start the server to try again.`); tabHealth(m);
   }));
   $$('[data-en]').forEach(b => b.onclick = tryIt(async () => { await api('POST', `/api/servers/${S.cur}/enable-mod`, { file: b.dataset.en }); toast('Enabled ' + b.dataset.en); tabHealth(m); }));
+  $$('[data-share]').forEach(b => b.onclick = () => shareLog(b.dataset.share));
 }
 
 // ---------------- files ----------------
@@ -702,6 +719,7 @@ async function renderGlobal() {
     <label>Admin role ID<input id="brole" value="${esc(j.bot.adminRoleId || '')}" placeholder="e.g. 112233445566778899" inputmode="numeric"><span class="hint">People with this role can use the control commands. Discord server admins always can.</span></label>
     <label>Sign-ups (<code>/signup</code>)<select id="sumodeset">${[['approve', 'On: an admin approves each request'], ['auto', 'On: let anyone in automatically'], ['off', 'Off']].map(([k, n]) => `<option value="${k}" ${(j.signup || {}).mode === k ? 'selected' : ''}>${n}</option>`).join('')}</select><span class="hint">Players type /signup with their Minecraft name; once approved they're added to the whitelist of every server here and get a DM with the join address.</span></label>
     <label>Only people with this role can sign up (optional)<input id="surole" value="${esc((j.signup || {}).roleId || '')}" placeholder="Role ID, or leave blank for everyone" inputmode="numeric"></label>
+    <label>Who can press Start / Wake up on the Discord control panel (optional)<input id="pnrole" value="${esc(j.bot.panelRoleId || '')}" placeholder="Role ID, e.g. your Minecraft role. Blank: admins only" inputmode="numeric"><span class="hint">Type <code>/panel</code> in a channel to post a status message with Start / Stop / Restart / Back up buttons. ${j.bot.panel ? '✅ A panel is posted.' : ''} Stop, Restart and Back up are always for admins only.</span></label>
     <label>Give approved players this role (optional)<input id="suprole" value="${esc((j.signup || {}).playerRoleId || '')}" placeholder="Role ID, e.g. your Minecraft or Player role" inputmode="numeric"><span class="hint">Given when a sign-up is approved, and taken away when they're removed from every server's whitelist. The bot needs the Manage Roles permission, and its role must be above this one in Server Settings → Roles.</span></label>
     <div class="row"><button class="go">Save bot settings</button>${j.bot.hasToken ? '<button type="button" class="ghost" id="brm">Remove bot</button>' : ''}</div>
     <details><summary style="cursor:pointer;font-weight:600;min-height:32px">How to set up the bot (about 5 minutes)</summary><ol style="margin:8px 0 0;padding-left:20px;line-height:1.7">
@@ -728,7 +746,7 @@ async function renderGlobal() {
   $('#sumnow').onclick = tryIt(async () => { if (!await confirmDlg('Post a summary now?', 'It goes to your alerts channel and starts a new day of numbers, so tomorrow\'s summary covers the time from now.', 'Post now', 'go')) return; await api('POST', '/api/summary/send'); toast('Summary posted in Discord'); renderGlobal(); });
   $('#cff').onsubmit = tryIt(async e => { e.preventDefault(); if (!$('#cfk').value.trim()) throw new Error('Paste the key first.'); await api('PUT', '/api/settings', { curseforgeKey: $('#cfk').value }); toast('CurseForge key saved'); renderGlobal(); });
   $('#cfrm') && ($('#cfrm').onclick = tryIt(async () => { await api('PUT', '/api/settings', { removeCfKey: true }); toast('Key removed'); renderGlobal(); }));
-  $('#botf').onsubmit = tryIt(async e => { e.preventDefault(); await api('PUT', '/api/settings', { bot: { token: $('#btok').value, adminRoleId: $('#brole').value }, signup: { mode: $('#sumodeset').value, roleId: $('#surole').value, playerRoleId: $('#suprole').value } }); toast('Bot settings saved'); setTimeout(() => $('#botf') && renderGlobal(), 3000); });
+  $('#botf').onsubmit = tryIt(async e => { e.preventDefault(); await api('PUT', '/api/settings', { bot: { token: $('#btok').value, adminRoleId: $('#brole').value, panelRoleId: $('#pnrole').value }, signup: { mode: $('#sumodeset').value, roleId: $('#surole').value, playerRoleId: $('#suprole').value } }); toast('Bot settings saved'); setTimeout(() => $('#botf') && renderGlobal(), 3000); });
   $('#brm') && ($('#brm').onclick = tryIt(async () => { if (!await confirmDlg('Remove the Discord bot?', 'The bot goes offline and its token is deleted from this PC. You can add it again later.', 'Remove bot', 'stop')) return; await api('PUT', '/api/settings', { bot: { remove: true } }); toast('Bot removed'); renderGlobal(); }));
   const loadAct = tryIt(async () => { const a = await api('GET', '/api/activity'), o = $('#actl'); if (!o) return;
     o.innerHTML = a.items.length ? a.items.slice(0, 100).map(x => `<div><span class="mute" style="font-size:13px;min-width:120px">${esc(fmtDate(x.t))}</span><span class="grow"><b>${esc(x.action)}</b>${x.server ? ' · ' + esc(x.server) : ''}${x.detail ? ` <span class="mute">(${esc(x.detail)})</span>` : ''}</span><span class="mute" style="font-size:13px">${esc(x.who)}</span></div>`).join('') : '<p class="empty">Nothing yet.</p>'; });

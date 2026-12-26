@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.1.0 — Discord control panel and smarter backups
+
+Ideas from comparing other server panels and hosts (see `docs/research`).
+
+- **Discord control panel:** type `/panel` in a channel and the bot posts a status message with
+  **Start / Wake up, Restart, Stop and Back up** buttons that keeps itself up to date. Pick a role
+  (Dashboard settings → Discord bot) whose members may press Start / Wake up, for example your
+  Minecraft role; Stop, Restart and Back up are for admins. Every press goes in the activity log.
+  The bot's invite link now also asks to post messages.
+- **Skip backups when nobody played:** automatic and daily backups are skipped if the world
+  hasn't changed since the last one. "Back up now" always backs up.
+- **A second copy of each backup:** pick a folder on another drive, a NAS or a cloud-synced
+  folder (Google Drive, OneDrive). Each copy is checked, and Discord tells you if copying fails.
+- **Keep backups by count, age and type:** keep the newest N, optionally delete them after N days
+  (the newest is always kept), and keep "before an update" backups separately so routine backups
+  never push them out. (Before, before-update backups were never cleaned up at all.)
+- **Share a log:** one click uploads the server log or the newest crash report to mclo.gs and
+  gives you a link to send when asking for help. IP addresses and passwords are blanked out first.
+
 ## 2.0.0 — the new look
 
 A new layout and real Minecraft artwork. Nothing about how your servers run has changed.

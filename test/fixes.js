@@ -11,7 +11,7 @@ let ok = 0, bad = 0; const check = (name, cond, extra = '') => { cond ? ok++ : b
   const D = require('../lib/discord');
   check('Discord messages never ping (@everyone in a name stays text)', D.noPings({ content: '@everyone wants to play' }).allowed_mentions.parse.length === 0 && D.noPings({ embeds: [{ title: 'x' }] }).allowed_mentions.parse.length === 0);
   const { Bot } = require('../lib/bot'); const b = new Bot({ token: 'x', handler: {} }); b.appId = '123';
-  check('the bot invite asks for Manage Roles (for the player role)', /permissions=268435456/.test(b.info().invite), b.info().invite);
+  check('the bot invite asks for Manage Roles and posting rights (player role, control panel)', /permissions=268454912/.test(b.info().invite), b.info().invite);
   const wl = require('../lib/whitelist'); const su = new wl.Signups(path.join(TMP, 'su.json'));
   const e = su.request({ discordId: '1', discordName: 'a', name: 'Alex', uuid: 'u1' }); su.decide(e.id, 'approved', 'me'); su.unlink('alex');
   let reused = true; try { su.request({ discordId: '2', discordName: 'b', name: 'Alex', uuid: 'u1' }); } catch { reused = false; }

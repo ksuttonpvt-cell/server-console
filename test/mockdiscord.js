@@ -25,7 +25,7 @@ function* readFrames(state, chunk) {
 
 function start({ appId = '999', guildId = '777', token = 'test-token' } = {}) {
   const log = [], sockets = new Set(); let seq = 0;
-  const ctl = {};   // ctl.failRoles = true: role changes are refused like a bot without Manage Roles
+  const ctl = {}; let msgN = 0;   // ctl.failRoles = true: role changes are refused like a bot without Manage Roles
   const server = http.createServer((req, res) => {
     let t = ''; req.on('data', d => t += d); req.on('end', () => {
       const entry = { method: req.method, url: req.url, auth: req.headers.authorization, body: t ? JSON.parse(t) : null }; log.push(entry);
@@ -33,6 +33,7 @@ function start({ appId = '999', guildId = '777', token = 'test-token' } = {}) {
       if (/\/roles\/\d+$/.test(req.url)) { res.writeHead(204); return res.end(); }
       res.writeHead(entry.method === 'POST' && /\/callback$/.test(req.url) ? 204 : 200, { 'content-type': 'application/json' });
       if (/\/users\/@me\/channels$/.test(req.url)) return res.end(JSON.stringify({ id: 'dm-' + (entry.body && entry.body.recipient_id) }));   // opening a DM
+      if (entry.method === 'POST' && /\/channels\/[^/]+\/messages$/.test(req.url)) return res.end(JSON.stringify({ id: 'msg' + (++msgN), ...(entry.body || {}) }));   // a new message gets an id
       res.end(/\/callback$/.test(req.url) ? '' : JSON.stringify(entry.body || {}));
     });
   });
@@ -58,7 +59,7 @@ function start({ appId = '999', guildId = '777', token = 'test-token' } = {}) {
   let iid = 1000;
   function command(name, options = {}, member = { user: { id: '42', username: 'Steve' }, roles: [], permissions: '0' }) {
     const id = String(iid++), tok = 'itok' + id;
-    const d = { id, token: tok, type: 2, guild_id: guildId, member, data: { name, options: Object.entries(options).map(([n, v]) => ({ name: n, type: 3, value: v })) } };
+    const d = { id, token: tok, type: 2, guild_id: guildId, channel_id: 'chan1', member, data: { name, options: Object.entries(options).map(([n, v]) => ({ name: n, type: 3, value: v })) } };
     for (const s of sockets) s.write(frame(JSON.stringify({ op: 0, t: 'INTERACTION_CREATE', s: ++seq, d })));
     return tok;
   }
@@ -72,7 +73,7 @@ function start({ appId = '999', guildId = '777', token = 'test-token' } = {}) {
   // a click on a button with this custom_id
   function click(customId, member) {
     const id = String(iid++), tok = 'itok' + id, m = member || { user: { id: '42', username: 'Steve' }, roles: [], permissions: '0' };
-    const d = { id, token: tok, type: 3, guild_id: guildId, member: m, data: { custom_id: customId, component_type: 2 } };
+    const d = { id, token: tok, type: 3, guild_id: guildId, channel_id: 'chan1', member: m, data: { custom_id: customId, component_type: 2 } };
     for (const s of sockets) s.write(frame(JSON.stringify({ op: 0, t: 'INTERACTION_CREATE', s: ++seq, d })));
     return tok;
   }

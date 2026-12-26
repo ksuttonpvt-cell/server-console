@@ -197,7 +197,7 @@ class Mc {
     this.startedAt = null; this.readyAt = null; this.hist = []; this.crashes = []; this.lastCpu = null; this.suppressUntil = 0;
     this.statsT = setInterval(() => this.sample(), WIN ? 8000 : 5000);
     this.pollT = setInterval(() => this.poll(), 20000);
-    this.busy = null; this.lastBackup = Date.now(); this.warned = {};
+    this.busy = null; this.lastBackup = Date.now(); this.warned = {}; this.playedSinceBackup = true;
     this.restarting = false; this.lastCrash = null; this.mcVersion = null; this.downSince = Date.now();
     this.upd = { phase: 'idle', log: [], plan: null, error: null }; this.latestInfo = null; this.updating = false;
     this.stats = new DayStats(path.join(DATA, 'stats'), s.id); this.lastTick = Date.now(); this.lastStatsSave = Date.now();
@@ -219,6 +219,7 @@ class Mc {
   }
   // force = something changed (state, join...): send soon. Otherwise at most once a minute.
   async pushStatus(force) {
+    if (force) refreshPanel(true);
     const d = cfg.discord, url = d.statusWebhook || d.webhook; if (!d.liveStatus || !url) return;
     if (this.statusBusy) { this.statusAgain = true; return; }
     const gap = Date.now() - this.statusSentAt; if (gap < (force ? 5000 : 60000)) { if (force) { this.statusAgain = true; setTimeout(() => this.flushStatus(), 5000 - gap); } return; }
@@ -232,6 +233,7 @@ class Mc {
       if (!this.s.discordStatusId) { const msg = await D.post(url, { username: `${this.s.name} Status`, ...payload }, true); this.s.discordStatusId = msg && msg.id || ''; save(); }
     } catch (e) { console.log(`Discord status for ${this.s.name} failed: ${e.message}`); }
     finally { this.statusBusy = false; }
+    refreshPanel();
   }
   flushStatus() { if (this.statusAgain) { this.statusAgain = false; this.pushStatus(true); } }
   get dir() { return this.s.dir; }
@@ -377,7 +379,7 @@ class Mc {
       if (this.restarting) { this.restarting = false; discord('start', this.s, `Daily restart finished. Back online${addr ? ` at \`${addr}\`` : ''}.`, `Server is back - ${this.s.name}`); }
       else discord('start', this.s, `${this.s.name} is online (took ${secs}s).${addr ? ` Join at \`${addr}\`.` : ''}`);
     } else if ((m = l.match(/\]:\s*([A-Za-z0-9_]{2,16}) joined the game/))) {
-      this.players.add(m[1]); this.stats.join(m[1]); this.send({ type: 'status', status: this.status() }); this.pushStatus(true);
+      this.players.add(m[1]); this.stats.join(m[1]); this.playedSinceBackup = true; this.send({ type: 'status', status: this.status() }); this.pushStatus(true);
       discord('join', this.s, `Players online: ${this.players.size}${this.maxPlayers ? '/' + this.maxPlayers : ''}`, `${m[1]} joined`);
     } else if ((m = l.match(/\]:\s*([A-Za-z0-9_]{2,16}) left the game/))) {
       this.players.delete(m[1]); this.stats.leave(m[1]); this.send({ type: 'status', status: this.status() }); this.pushStatus(true);
@@ -628,6 +630,11 @@ class Mc {
   worldName() { return readProps(this.dir)['level-name'] || 'world'; }
   async backup(why = 'manual') {
     if (this.busy) throw new Error('Busy: ' + this.busy);
+    const B = this.s.backup || {};
+    if ((why === 'scheduled' || why === 'daily') && B.skipIfIdle !== false && !this.playedSinceBackup && !this.players.size && this.backups().some(b => !b.check || b.check.state !== 'damaged')) {
+      this.lastBackup = Date.now(); this.info(`Backup skipped: nobody has played since the last one, so the world hasn't changed.`);
+      return null;
+    }
     const world = this.worldName(); if (!exists(path.join(this.dir, world))) throw new Error(`No world folder "${world}" yet. Start the server once first.`);
     this.busy = 'backup'; this.send({ type: 'status', status: this.status() });
     let live = this.state === 'running';
@@ -647,7 +654,7 @@ class Mc {
       if (r.err && !exists(out)) throw new Error('tar failed: ' + (r.errOut || r.err.message));
       const unread = r.err ? (r.errOut || '').split(/\r?\n/).filter(l => /can't|cannot|denied|failed|error/i.test(l) && !/Error exit delayed/i.test(l)).slice(0, 5) : [];
       if (unread.length) this.info(`Backup: some files couldn't be read: ${unread.join(' | ')}`);
-      const size = fs.statSync(out).size, mb = (size / 1048576).toFixed(0); this.lastBackup = Date.now();
+      const size = fs.statSync(out).size, mb = (size / 1048576).toFixed(0); this.lastBackup = Date.now(); this.playedSinceBackup = this.players.size > 0;
       if (live) { this.write('save-on'); live = false; }   // the world can keep saving while the backup is checked
       this.info(`Backup done: ${file} (${mb} MB). Checking it...`);
       const check = await this.checkBackup(file, world);
@@ -658,6 +665,7 @@ class Mc {
       } else {
         this.info(`Backup checked (${check.secs}s): ${check.detail}`);
         discord('backup', this.s, `\`${file}\` - ${mb} MB\n${check.state === 'ok' ? '✅ Checked' : '⚠️ Check'}: ${check.detail}`);
+        if (B.copyTo) await this.copyOff(file);
       }
       this.prune(); return file;
     } finally {
@@ -678,12 +686,49 @@ class Mc {
   }
   // Keep the newest N good backups. A damaged backup never pushes out a good one,
   // and is deleted once a newer good backup exists.
-  prune() {
-    const keep = (this.s.backup || {}).keep || 10; let good = 0;
-    for (const b of this.backups()) {
-      if (!/_(scheduled|manual|daily)\./.test(b.file)) continue;
+  // Which backups to delete: routine ones (manual, scheduled, daily) beyond the newest N good ones
+  // or older than the set number of days, and "before an update" ones beyond their own count, so
+  // routine backups can never push out the one taken before an update. The newest good backup is
+  // always kept, and a damaged one never pushes out a good one.
+  pruneList(list) {
+    const B = this.s.backup || {}, keep = B.keep || 10, days = +B.keepDays || 0, keepUpd = B.keepUpdates || 5, del = [];
+    let good = 0, upd = 0;
+    for (const b of list) {
       const bad = b.check && b.check.state === 'damaged';
-      if (bad ? good > 0 : ++good > keep) try { fs.unlinkSync(path.join(this.bdir(), b.file)); this.info(`Deleted old backup ${b.file}${bad ? ' (damaged)' : ''}.`); } catch {}
+      if (/_(scheduled|manual|daily)\./.test(b.file)) {
+        if (bad) { if (good > 0) del.push([b, 'damaged']); continue; }
+        good++;
+        if (good > keep) del.push([b, `more than ${keep} kept`]);
+        else if (days && good > 1 && Date.now() - b.time > days * 86400000) del.push([b, `older than ${days} days`]);
+      } else if (/_update\./.test(b.file) && ++upd > keepUpd) del.push([b, `more than ${keepUpd} before-update backups kept`]);
+    }
+    return del;
+  }
+  prune() {
+    for (const [b, why] of this.pruneList(this.backups())) try { fs.unlinkSync(path.join(this.bdir(), b.file)); this.info(`Deleted old backup ${b.file} (${why}).`); } catch {}
+    const B = this.s.backup || {};
+    if (B.copyTo) {        // the same rules for the copies
+      const d = this.copyDir(); let list = [];
+      try { list = fs.readdirSync(d).filter(f => /\.(zip|tar\.gz)$/.test(f)).map(f => ({ file: f, time: fs.statSync(path.join(d, f)).mtimeMs, check: null })).sort((a, b) => b.time - a.time); } catch {}
+      for (const [b] of this.pruneList(list)) try { fs.unlinkSync(path.join(d, b.file)); } catch {}
+    }
+  }
+  copyDir() { return path.join((this.s.backup || {}).copyTo, this.s.name.replace(/[<>:"/\\|?*]+/g, '_').trim() || this.s.id); }
+  // Copies a backup to a second place (another drive, a NAS, a cloud-synced folder) and checks the copy.
+  async copyOff(file) {
+    const src = path.join(this.bdir(), file), d = this.copyDir(), dst = path.join(d, file);
+    try {
+      fs.mkdirSync(d, { recursive: true }); this.info(`Backup: copying to ${d}...`);
+      await fs.promises.copyFile(src, dst + '.part'); await fs.promises.rename(dst + '.part', dst);
+      if (fs.statSync(dst).size !== fs.statSync(src).size) throw new Error('the copy is a different size');
+      const c = await bcheck.verify(dst, this.worldName(), null, { full: false });
+      if (c.state === 'damaged') throw new Error(c.detail);
+      this.lastCopy = { ok: true, at: Date.now(), file, dir: d }; this.info(`Backup copied to ${d} and checked ✓`);
+    } catch (e) {
+      try { fs.unlinkSync(dst + '.part'); } catch {}
+      this.lastCopy = { ok: false, at: Date.now(), file, dir: d, error: e.message };
+      this.info(`⚠️ Couldn't copy the backup to ${d}: ${e.message}`);
+      discord('backupbad', this.s, `The backup \`${file}\` is fine on this PC, but copying it to \`${d}\` failed: ${e.message}\nIs that drive or folder connected?`, `Backup copy failed - ${this.s.name}`);
     }
   }
   async restore(file) {
@@ -997,7 +1042,40 @@ function requestsMessage(note = '') {
       { type: 2, style: 4, label: 'Deny', custom_id: `su:d:${e.id}` }] })) };
 }
 
-const CONTROL = new Set(['start', 'stop', 'restart', 'backup', 'say', 'whitelist']);
+// ---------- Discord control panel: a status message with buttons, posted by the bot ----------
+// Anyone with the panel role (or an admin) can press Start / Wake up; only admins can stop,
+// restart or back up. Every press goes in the activity log.
+function panelMessage() {
+  const list = [...procs.values()].slice(0, 5);
+  const btn = (label, style, id, disabled, emoji) => ({ type: 2, style, label, custom_id: id, disabled: !!disabled, ...(emoji ? { emoji: { name: emoji } } : {}) });
+  return {
+    content: list.length > 1 ? '**Server controls**' : '',
+    embeds: list.map(p => D.statusEmbed(p.discordInfo())),
+    components: list.map(p => {
+      const st = p.state, id = p.s.id, busy = !!p.busy || p.updBusy();
+      return { type: 1, components: [
+        st === 'sleeping' ? btn('Wake up', 3, `pn:start:${id}`, false, '⏰') : btn(list.length > 1 ? `Start ${p.s.name}`.slice(0, 80) : 'Start', 3, `pn:start:${id}`, st !== 'stopped' && st !== 'crashed', '▶️'),
+        btn('Restart', 1, `pn:restart:${id}`, st !== 'running' || busy, '🔄'),
+        btn('Stop', 4, `pn:stop:${id}`, !(st === 'running' || st === 'starting' || st === 'sleeping') || busy, '⏹️'),
+        btn('Back up', 2, `pn:backup:${id}`, busy, '💾')] };
+    }),
+  };
+}
+let panelT = null, panelAt = 0;
+function refreshPanel(soon) {
+  const P = cfg.bot.panel; if (!P || !P.messageId || !bot || bot.state !== 'online') return;
+  const wait = soon ? Math.max(3000, 15000 - (Date.now() - panelAt)) : Math.max(0, 60000 - (Date.now() - panelAt));
+  if (panelT) { if (!soon) return; clearTimeout(panelT); }
+  panelT = setTimeout(async () => {
+    panelT = null; panelAt = Date.now();
+    try { await bot.api('PATCH', `/channels/${P.channelId}/messages/${P.messageId}`, panelMessage()); }
+    catch (e) { if (e.status === 404) { cfg.bot.panel = null; save(); console.log('The Discord control panel message was deleted.'); } else console.log('Discord control panel: ' + e.message); }
+  }, wait);
+}
+setInterval(() => refreshPanel(false), 60000);
+const canStartFromPanel = member => canControl(member) || !!(cfg.bot.panelRoleId && member && (member.roles || []).includes(cfg.bot.panelRoleId));
+
+const CONTROL = new Set(['start', 'stop', 'restart', 'backup', 'say', 'whitelist', 'panel']);
 function canControl(member) {
   if (!member) return false;
   try { if (BigInt(member.permissions || 0) & 8n) return true; } catch {}   // Discord server administrators
@@ -1021,6 +1099,7 @@ const botHandler = {
       { name: 'restart', description: 'Restart a server (admins only)', options: [srv(true)] },
       { name: 'backup', description: 'Back up the world now (admins only)', options: [srv(true)] },
       { name: 'updates', description: 'Is there a new version of the modpack?', options: [srv(false)] },
+      { name: 'panel', description: 'Post a control panel with Start / Stop / Restart / Backup buttons in this channel (admins only)' },
       { name: 'summary', description: "Today's numbers so far: who played, uptime, TPS, backups", options: [srv(false)] },
       { name: 'whitelist', description: 'Manage who can join (admins only)', options: [
         { type: 1, name: 'add', description: 'Let a player join', options: [{ type: 3, name: 'player', description: 'Their Minecraft name', required: true, max_length: 16 }, { ...srv(false), description: 'Which server (all if left out)' }] },
@@ -1042,6 +1121,17 @@ const botHandler = {
     return { ephemeral: name === 'whitelist' };
   },
   async button(id, member, who) {
+    const pn = /^pn:(start|restart|stop|backup):(\w+)$/.exec(id || '');
+    if (pn) {
+      const [, what, sid] = pn, p = procs.get(sid); if (!p) return { reply: { content: 'That server is no longer in the console.', flags: 64 } };
+      const ok = what === 'start' ? canStartFromPanel(member) : canControl(member);
+      if (!ok) return { reply: { content: what === 'start' ? "You're not allowed to start the server from Discord. Ask an admin." : `Only server admins can ${what === 'backup' ? 'back up' : what} the server.`, flags: 64 } };
+      const by = `Discord (${who.name})`; logAct(by, `${what} (control panel)`, p.s);
+      const run = { start: () => p.start(), restart: () => p.restart(`Restarted by ${who.name}`), stop: () => p.stop(`Stopped by ${who.name}`), backup: () => p.backup('manual') }[what];
+      run().catch(e => p.info(`Control panel ${what} failed: ${e.message}`));
+      await sleep(400);
+      return { update: panelMessage() };
+    }
     const m = /^su:([ad]):(\w+)$/.exec(id || ''); if (!m) return null;
     if (!canControl(member)) return { reply: { content: 'Only server admins can approve sign-ups.', flags: 64 } };
     const by = `Discord (${who.name})`;
@@ -1051,6 +1141,15 @@ const botHandler = {
   async run(name, opts, who) {
     const via = `Discord (${who.name})`;
     if (name === 'updates') return botHandler.updates(opts);
+    if (name === 'panel') {
+      if (!who.channel) throw new Error('Use /panel in a channel of your Discord server.');
+      const old = cfg.bot.panel;
+      const msg = await bot.api('POST', `/channels/${who.channel}/messages`, panelMessage()).catch(e => { throw new Error(e.status === 403 ? "I can't post in this channel. Give my role View Channel, Send Messages and Embed Links here (channel settings → Permissions)." : e.message); });
+      cfg.bot.panel = { channelId: who.channel, messageId: msg.id }; save(); panelAt = Date.now();
+      if (old && old.messageId && old.messageId !== msg.id) bot.api('DELETE', `/channels/${old.channelId}/messages/${old.messageId}`).catch(() => {});
+      logAct(via, 'post control panel');
+      return { content: `✅ Control panel posted. It updates by itself.${cfg.bot.panelRoleId ? ` People with <@&${cfg.bot.panelRoleId}> can press Start / Wake up;` : ' Only admins can press its buttons (set a panel role in Dashboard settings → Discord bot to let players start it);'} Stop, Restart and Back up are for admins.` };
+    }
     if (name === 'summary') return { content: 'So far since the last daily summary:', embeds: summaryEmbeds(pickServers(opts)) };
     if (name === 'whitelist') {
       if (opts.sub === 'requests') return requestsMessage();
@@ -1254,7 +1353,24 @@ R('PUT', '/api/servers/(\\w+)', async (req, res, url, [id]) => {
     // two servers on the same port can't both start: keep only this one
     if (s.autoStart) { const port = readProps(s.dir)['server-port'] || '25565'; for (const o of cfg.servers) if (o !== s && o.autoStart && (readProps(o.dir)['server-port'] || '25565') === port) o.autoStart = false; }
   }
-  if (b.backup) s.backup = { ...(s.backup || {}), everyHours: Math.max(0, +b.backup.everyHours || 0), keep: Math.max(1, +b.backup.keep || 10) };
+  if (b.backup) {
+    const B = { ...(s.backup || {}) };
+    if ('everyHours' in b.backup) B.everyHours = Math.max(0, +b.backup.everyHours || 0);
+    if ('keep' in b.backup) B.keep = Math.min(500, Math.max(1, +b.backup.keep || 10));
+    if ('keepDays' in b.backup) B.keepDays = Math.min(3650, Math.max(0, +b.backup.keepDays || 0));
+    if ('keepUpdates' in b.backup) B.keepUpdates = Math.min(100, Math.max(1, +b.backup.keepUpdates || 5));
+    if ('skipIfIdle' in b.backup) B.skipIfIdle = !!b.backup.skipIfIdle;
+    if ('copyTo' in b.backup) {
+      const c = String(b.backup.copyTo || '').trim();
+      if (c) {
+        if (!path.isAbsolute(c)) throw new Error('Use a full folder path for the backup copies, like D:\\Minecraft backups or \\\\NAS\\backups.');
+        if (path.resolve(c).toLowerCase().startsWith(path.resolve(DATA).toLowerCase())) throw new Error("Pick a folder outside the console's own data folder (ideally another drive).");
+        try { fs.mkdirSync(c, { recursive: true }); fs.accessSync(c, fs.constants.W_OK); } catch (e) { throw new Error(`Can't write to ${c}: ${e.code || e.message}. Is the drive connected?`); }
+      }
+      B.copyTo = c;
+    }
+    s.backup = B;
+  }
   if (b.ramGB) { s.ramGB = Math.max(1, Math.min(64, +b.ramGB)); try { writeRam(s.dir, s.ramGB); } catch {} }
   if (b.eula) fs.writeFileSync(path.join(s.dir, 'eula.txt'), 'eula=true\n');
   if (b.props && typeof b.props === 'object') { const clean = {}; for (const [k, v] of Object.entries(b.props)) if (/^[\w.\-]+$/.test(k)) clean[k] = String(v).replace(/[\r\n]/g, ' '); writeProps(s.dir, clean); }
@@ -1284,7 +1400,7 @@ R('GET', '/api/servers/(\\w+)/events', async (req, res, url, [id]) => {
   p.clients.add(res); const ka = setInterval(() => res.write(': ka\n\n'), 25000);
   req.on('close', () => { clearInterval(ka); p.clients.delete(res); });
 });
-R('GET', '/api/servers/(\\w+)/backups', async (req, res, url, [id]) => json(res, 200, { backups: srv(id).backups() }));
+R('GET', '/api/servers/(\\w+)/backups', async (req, res, url, [id]) => { const p = srv(id); json(res, 200, { backups: p.backups(), lastCopy: p.lastCopy || null, settings: p.s.backup || {} }); });
 R('POST', '/api/servers/(\\w+)/backups', async (req, res, url, [id]) => { const p = srv(id); logAct(webWho(req), 'backup', p.s); const file = await p.backup('manual'); json(res, 200, { file, check: p.lastBackupCheck }); });
 R('POST', '/api/servers/(\\w+)/backups/check', async (req, res, url, [id]) => {
   const p = srv(id); if (p.busy) throw new Error('Busy: ' + p.busy); const { file } = await body(req);
@@ -1315,7 +1431,7 @@ R('PUT', '/api/servers/(\\w+)/files', async (req, res, url, [id]) => {
 R('GET', '/api/settings', async (req, res) => {
   const nets = []; for (const [n, list] of Object.entries(os.networkInterfaces())) for (const a of list || []) if (a.family === 'IPv4' && !a.internal) nets.push({ name: n, ip: a.address, tailscale: /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(a.address) });
   json(res, 200, { version: VERSION, discord: cfg.discord, health: cfg.health, eventKeys: EVENT_KEYS, port: PORT, nets, host: os.hostname(),
-    bot: { hasToken: !!cfg.bot.token, adminRoleId: cfg.bot.adminRoleId, ...(bot ? bot.info() : { state: 'off' }) }, hasCfKey: !!cfg.curseforgeKey, signup: cfg.signup, summary: cfg.summary, selfUpdate: { mode: cfg.selfUpdate.mode, time: cfg.selfUpdate.time }, art: cfg.art });
+    bot: { hasToken: !!cfg.bot.token, adminRoleId: cfg.bot.adminRoleId, panelRoleId: cfg.bot.panelRoleId || '', panel: !!(cfg.bot.panel && cfg.bot.panel.messageId), ...(bot ? bot.info() : { state: 'off' }) }, hasCfKey: !!cfg.curseforgeKey, signup: cfg.signup, summary: cfg.summary, selfUpdate: { mode: cfg.selfUpdate.mode, time: cfg.selfUpdate.time }, art: cfg.art });
 });
 R('PUT', '/api/settings', async (req, res) => {
   const b = await body(req);
@@ -1362,13 +1478,15 @@ R('PUT', '/api/settings', async (req, res) => {
     if (token && !/^[\w-]{20,}\.[\w-]{4,}\.[\w-]{20,}$/.test(token)) throw new Error("That doesn't look like a bot token. Copy it from the Developer Portal: Bot → Reset Token.");
     const role = String(b.bot.adminRoleId ?? cfg.bot.adminRoleId ?? '').trim(); if (role && !/^\d{15,25}$/.test(role)) throw new Error('The admin role ID should be a long number. In Discord: Server Settings → Roles → right-click the role → Copy Role ID.');
     const restart = !!token || !!b.bot.remove;
-    cfg.bot = { token: b.bot.remove ? '' : token || cfg.bot.token, adminRoleId: role };
+    const prole = String(b.bot.panelRoleId ?? cfg.bot.panelRoleId ?? '').trim(); if (prole && !/^\d{15,25}$/.test(prole)) throw new Error('The control panel role ID should be a long number (right-click the role → Copy Role ID).');
+    cfg.bot = { ...cfg.bot, token: b.bot.remove ? '' : token || cfg.bot.token, adminRoleId: role, panelRoleId: prole };
     if (restart) startBot();
     activity.add({ who: webWho(req), action: b.bot.remove ? 'remove Discord bot' : 'change Discord bot settings' });
   }
   if (b.newPassword) { if (!checkPw(b.oldPassword || '')) return json(res, 400, { error: 'Current password is wrong.' }); if (b.newPassword.length < 6) return json(res, 400, { error: 'Use at least 6 characters.' }); cfg.auth = hashPw(b.newPassword); cfg.sessions = {}; newSession(res); }
   save(); json(res, 200, { ok: true });
 });
+if (process.env.MCD_TEST_HOOKS === '1') R('POST', '/api/servers/(\\w+)/_test/backup', async (req, res, url, [id]) => { const { why } = await body(req); json(res, 200, { file: await srv(id).backup(why || 'scheduled') }); });
 if (process.env.MCD_TEST_HOOKS === '1') R('POST', '/api/_test/crash', async (req, res) => { json(res, 200, { ok: true }); setTimeout(() => { throw new Error('Test crash'); }, 100); });
 // ---------- pack updates ----------
 const updView = p => ({ pack: p.s.pack, packName: p.s.packName, installed: p.installedVersion(), latest: p.latestInfo, hasCfKey: !!cfg.curseforgeKey,
@@ -1488,6 +1606,29 @@ R('GET', '/api/head/([A-Za-z0-9_]{2,16})', async (req, res, url, [name]) => {
     if (r.ok && art.isPng(b)) { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(f, b); return sendPng(res, 'h:' + f + Date.now(), () => b); }
   } catch {}
   try { return sendPng(res, 'h:old:' + f, () => fs.readFileSync(f)); } catch { json(res, 404, { error: 'No picture' }); }
+});
+
+// ---------- share a log for help (mclo.gs) ----------
+// IP addresses are blanked out here first (mclo.gs hides them too).
+function redactLog(t) {
+  return t.replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b/g, '[ip hidden]')
+    .replace(/\b(?:[0-9a-f]{1,4}:){3,7}[0-9a-f]{1,4}\b/gi, '[ip hidden]')
+    .replace(/(rcon\.password|password|token|secret)(\s*[=:]\s*)\S+/gi, '$1$2[hidden]');
+}
+R('POST', '/api/servers/(\\w+)/share-log', async (req, res, url, [id]) => {
+  const p = srv(id), { what = 'latest' } = await body(req);
+  let file;
+  if (what === 'crash') { const d = path.join(p.dir, 'crash-reports'); try { file = fs.readdirSync(d).filter(f => f.endsWith('.txt')).map(f => path.join(d, f)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0]; } catch {} if (!file) throw new Error('There are no crash reports for this server.'); }
+  else file = path.join(p.dir, 'logs', 'latest.log');
+  if (!exists(file)) throw new Error("This server doesn't have a log yet. Start it once first.");
+  let text = fs.readFileSync(file, 'utf8'); const lines = text.split('\n');
+  if (lines.length > 25000) text = lines.slice(-25000).join('\n');          // mclo.gs takes up to 25,000 lines
+  if (text.length > 9.5e6) text = text.slice(-9.5e6);
+  const r = await fetch(process.env.MCD_MCLOGS || 'https://api.mclo.gs/1/log', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', 'user-agent': 'server-console' }, body: new URLSearchParams({ content: redactLog(text) }), signal: AbortSignal.timeout(30000) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !j.success || !j.url) throw new Error(`mclo.gs didn't accept the log${j.error ? `: ${j.error}` : ''}. Try again in a minute.`);
+  logAct(webWho(req), `share ${what === 'crash' ? 'crash report' : 'log'}`, p.s, j.url);
+  json(res, 200, { url: j.url, file: path.basename(file) });
 });
 
 R('GET', '/api/activity', async (req, res) => json(res, 200, { items: activity.recent(300) }));
