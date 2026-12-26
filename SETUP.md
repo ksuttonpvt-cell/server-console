@@ -46,7 +46,9 @@ Your settings, password, servers and backups are kept.
 
 1. Double-click **Server Console** on the Desktop. Your browser opens at http://localhost:8765.
 2. **Choose a password.** You'll use it on your phone too.
-3. Click **Server already on this PC** and pick your server folder.
+3. Click **Find servers in a folder**, choose the folder you keep your servers in (for example
+   `E:\MC Servers`) and click **Find servers**. Tick the ones to add and give them names.
+   (Or **Server already on this PC** to pick one server folder.)
 4. Check the settings and click **Save and open dashboard**.
 5. Open **Server settings** for the server and set:
    - **Dashboard name** (e.g. All the Mods 10) and **Short pack name** (e.g. ATM10);
@@ -135,6 +137,7 @@ a DM with the join address. Approve requests with `/whitelist requests` or on th
 | Update the modpack | Updates (CurseForge and FTB packs: preview, then **Update now**; **Roll back** if needed) |
 | Post messages in game chat on a timer | Server settings → Announcements |
 | See who did what | Dashboard settings → Activity |
+| A recap of the day | The daily summary in Discord (Dashboard settings → Daily summary), or `/summary` |
 | Let a friend in | `/whitelist add Name` in Discord, or Players → Whitelist |
 | Approve sign-ups | `/whitelist requests` in Discord, or Players → Sign-up requests |
 

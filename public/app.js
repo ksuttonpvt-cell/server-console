@@ -522,13 +522,18 @@ async function renderGlobal() {
     <label>Warn me when free disk space drops below (GB)<input id="minfree" type="number" min="1" value="${esc(j.health?.minFreeGB ?? 20)}"></label>
     <div class="grid">${EVENTS.map(([k, n]) => `<label class="chk"><input type="checkbox" data-ev="${k}" ${j.discord.events?.[k] ? 'checked' : ''}>${n}</label>`).join('')}</div>
     <div class="row"><button class="go">Save</button><button type="button" id="wtest">Send test message</button></div></form>
+  <form class="card stack" id="sumf"><h2>Daily summary</h2>
+    <p class="mute">Once a day, a post in your alerts channel for each server: who played and for how long, the peak, new players, uptime and crashes, TPS, backups, disk space and pack version.</p>
+    <div class="grid"><label class="chk"><input type="checkbox" id="sumon" ${(j.summary || {}).enabled !== false ? 'checked' : ''}>Post a daily summary</label>
+      <label>At<input type="time" id="sumtime" value="${esc((j.summary || {}).time || '09:00')}"><span class="hint">This PC's time. It covers everything since the last summary.</span></label></div>
+    <div class="row"><button class="go">Save</button><button type="button" class="ghost" id="sumnow">Post one now</button><span class="mute" style="font-size:13px">${(j.summary || {}).lastSent ? 'Last posted ' + esc((j.summary || {}).lastSent) : ''}</span></div></form>
   <form class="card stack" id="cff"><h2>CurseForge downloads (optional)</h2>
     <p class="mute">With a free CurseForge API key the console downloads new server files by itself. Without one, you download the zip and choose it on the Updates tab.</p>
     <p>${j.hasCfKey ? '<b class="ok">Key saved ✓</b>' : '<b>No key saved</b>'}</p>
     <label>CurseForge API key<input id="cfk" type="password" autocomplete="off" placeholder="${j.hasCfKey ? 'Saved. Paste a new one only to replace it.' : 'Paste your key'}"><span class="hint">Get one at <a href="https://console.curseforge.com" target="_blank" rel="noopener">console.curseforge.com</a> → sign in → API keys. Kept on this PC only.</span></label>
     <div class="row"><button class="go">Save key</button>${j.hasCfKey ? '<button type="button" class="ghost" id="cfrm">Remove key</button>' : ''}</div></form>
   <form class="card stack" id="botf"><h2>Discord bot (commands)</h2>
-    <p class="mute">Adds <code>/status</code>, <code>/players</code>, <code>/updates</code> and <code>/signup</code> for everyone, and <code>/start</code>, <code>/stop</code>, <code>/restart</code>, <code>/backup</code>, <code>/say</code> and <code>/whitelist</code> for admins.</p>
+    <p class="mute">Adds <code>/status</code>, <code>/players</code>, <code>/summary</code>, <code>/updates</code> and <code>/signup</code> for everyone, and <code>/start</code>, <code>/stop</code>, <code>/restart</code>, <code>/backup</code>, <code>/say</code> and <code>/whitelist</code> for admins.</p>
     <p><b>${{ online: '🟢 Online', connecting: '🟡 Connecting…', error: '🔴 Needs attention', off: '⚪ Off' }[j.bot.state] || j.bot.state}</b>${j.bot.user ? ` as <b>${esc(j.bot.user)}</b>` : ''}${j.bot.state === 'online' ? ` · in ${j.bot.guilds} Discord server${j.bot.guilds === 1 ? '' : 's'}` : ''}</p>
     ${j.bot.error ? `<p class="${j.bot.state === 'error' ? 'badc' : 'warnc'}">${esc(j.bot.error)}</p>` : ''}
     ${j.bot.invite ? `<p><a class="btn sm go" href="${esc(j.bot.invite)}" target="_blank" rel="noopener">Add the bot to your Discord server</a></p>` : ''}
@@ -552,6 +557,8 @@ async function renderGlobal() {
   $('#dset').onsubmit = tryIt(async e => { e.preventDefault(); const events = {}; $$('[data-ev]').forEach(c => events[c.dataset.ev] = c.checked);
     await api('PUT', '/api/settings', { discord: { webhook: $('#wh').value, statusWebhook: $('#swh').value, address: $('#addr').value, liveStatus: $('#live').checked, events }, health: { minFreeGB: +$('#minfree').value } }); toast('Discord settings saved'); });
   $('#wtest').onclick = tryIt(async () => { const w = $('#wh').value || $('#swh').value; if (!w) throw new Error('Paste a webhook URL first.'); await api('POST', '/api/discord-test', { webhook: w }); toast('Test message sent. Check your Discord channel.'); });
+  $('#sumf').onsubmit = tryIt(async e => { e.preventDefault(); await api('PUT', '/api/settings', { summary: { enabled: $('#sumon').checked, time: $('#sumtime').value } }); toast('Daily summary saved'); });
+  $('#sumnow').onclick = tryIt(async () => { if (!await confirmDlg('Post a summary now?', 'It goes to your alerts channel and starts a new day of numbers, so tomorrow\'s summary covers the time from now.', 'Post now', 'go')) return; await api('POST', '/api/summary/send'); toast('Summary posted in Discord'); renderGlobal(); });
   $('#cff').onsubmit = tryIt(async e => { e.preventDefault(); if (!$('#cfk').value.trim()) throw new Error('Paste the key first.'); await api('PUT', '/api/settings', { curseforgeKey: $('#cfk').value }); toast('CurseForge key saved'); renderGlobal(); });
   $('#cfrm') && ($('#cfrm').onclick = tryIt(async () => { await api('PUT', '/api/settings', { removeCfKey: true }); toast('Key removed'); renderGlobal(); }));
   $('#botf').onsubmit = tryIt(async e => { e.preventDefault(); await api('PUT', '/api/settings', { bot: { token: $('#btok').value, adminRoleId: $('#brole').value }, signup: { mode: $('#sumodeset').value, roleId: $('#surole').value } }); toast('Bot settings saved'); setTimeout(() => $('#botf') && renderGlobal(), 3000); });
@@ -565,12 +572,12 @@ async function renderGlobal() {
 // ---------------- import wizard ----------------
 function renderWizard(step = 1) {
   if (S.es) { S.es.close(); S.es = null; }
-  S.wiz = S.wiz && step > 1 ? S.wiz : { src: 'folder' };
+  S.wiz = S.wiz && step > 1 ? S.wiz : { src: 'scan' };
   const W = S.wiz;
   const stepsBar = `<div class="steps">${['Find the server', 'Set it up', 'Done'].map((n, i) => `<span class="${i + 1 === step ? 'on' : ''}">${i + 1}. ${n}</span>`).join('')}</div>`;
   let body = '';
   if (step === 1) body = `<h1>Add a server</h1>${stepsBar}
-    <div class="choices">${[['folder', 'Server already on this PC', 'Point to the folder of a server you already run, like your All the Mods 10 server. Nothing is moved or changed.'], ['upload', 'Upload a server pack zip', 'Downloaded "Server Files" zip from CurseForge or Modrinth. The dashboard unzips it into its servers folder.'], ['zip', 'Zip already on this PC', 'Same as upload, but pick the zip from this computer (faster for big files).']].map(([k, n, d]) => `<button type="button" class="choice" data-src="${k}" aria-pressed="${W.src === k}"><b>${n}</b><span>${d}</span></button>`).join('')}</div>
+    <div class="choices">${[['scan', 'Find servers in a folder', 'Point to the folder where you keep your servers, like "E:\\MC Servers". The console finds every server inside and adds the ones you pick.'], ['folder', 'Server already on this PC', 'Point to the folder of a server you already run, like your All the Mods 10 server. Nothing is moved or changed.'], ['upload', 'Upload a server pack zip', 'Downloaded "Server Files" zip from CurseForge or Modrinth. The dashboard unzips it into its servers folder.'], ['zip', 'Zip already on this PC', 'Same as upload, but pick the zip from this computer (faster for big files).']].map(([k, n, d]) => `<button type="button" class="choice" data-src="${k}" aria-pressed="${W.src === k}"><b>${n}</b><span>${d}</span></button>`).join('')}</div>
     <div class="card stack" style="margin-top:16px" id="srcbox"></div>`;
   else if (step === 2) body = `<h1>Set up ${esc(W.server.name)}</h1>${stepsBar}<div id="setup"><p class="empty">Checking the server folder…</p></div>`;
   app.innerHTML = `${S.servers.length ? topBar() : '<div class="top"><div class="logo"><i></i>Server Console</div></div>'}<main class="stack">${S.servers.length && step === 1 ? '<div><button class="ghost sm" id="back">← Back</button></div>' : ''}${body}</main>`;
@@ -581,7 +588,23 @@ function renderWizard(step = 1) {
 }
 function srcBox() {
   const W = S.wiz, box = $('#srcbox');
-  if (W.src === 'upload') {
+  if (W.src === 'scan') {
+    box.innerHTML = `<label>Folder with your servers<div class="row" style="margin-top:4px"><input id="spath" value="${esc(W.scan || '')}" placeholder="E:\\MC Servers" style="flex:1 1 260px"><button type="button" id="sbrowse">Browse…</button><button type="button" class="go" id="sgo">Find servers</button></div></label><div id="sres"></div>`;
+    $('#sbrowse').onclick = () => browse(false, p => { $('#spath').value = p; $('#sgo').click(); });
+    $('#sgo').onclick = tryIt(async () => {
+      const root = $('#spath').value.trim(); if (!root) throw new Error('Choose the folder first.'); W.scan = root;
+      $('#sres').innerHTML = '<p class="empty">Looking…</p>'; const j = await api('GET', `/api/scan?path=${encodeURIComponent(root)}`);
+      $('#sres').innerHTML = j.servers.length ? `<p class="mute">Found ${j.servers.length} server${j.servers.length === 1 ? '' : 's'} in ${esc(j.root)}:</p><div class="list">${j.servers.map((x, i) => `<div><label class="chk" style="flex:1 1 300px"><input type="checkbox" data-scan="${i}" ${x.added ? 'disabled' : 'checked'}><span><b>${esc(x.name)}</b>${x.added ? ` <span class="mute">(already added as ${esc(x.added)})</span>` : ''}<div class="mute mono" style="font-size:12px;overflow-wrap:anywhere">${esc(x.dir)}</div>${x.motd ? `<div class="mute" style="font-size:13px">${esc(x.motd)}</div>` : ''}</span></label><input data-sname="${i}" value="${esc(x.name)}" aria-label="Name" style="width:auto;flex:0 1 200px" ${x.added ? 'disabled' : ''}></div>`).join('')}</div>
+        <div class="row" style="margin-top:10px"><button type="button" class="go" id="sadd">Add selected servers</button></div>` : '<p class="empty">No servers found in that folder. Pick the folder that has your server folders in it.</p>';
+      $('#sadd') && ($('#sadd').onclick = tryIt(async () => {
+        const pick = $$('[data-scan]').filter(c => c.checked && !c.disabled).map(c => ({ dir: j.servers[c.dataset.scan].dir, name: $(`[data-sname="${c.dataset.scan}"]`).value.trim() }));
+        if (!pick.length) throw new Error('Tick at least one server.');
+        const r = await api('POST', '/api/servers/many', { servers: pick }); if (r.errors.length) toast(r.errors[0], true); else toast(`Added ${r.added.length} server${r.added.length === 1 ? '' : 's'}. Check each one's Server settings.`);
+        await loadServers(); S.wiz = null; if (r.added[0]) { S.cur = r.added[0].id; S.tab = 'settings'; remember(); } openServer(S.cur || S.servers[0].id);
+      }));
+    });
+    if (W.scan) $('#sgo').click();
+  } else if (W.src === 'upload') {
     box.innerHTML = `<label>Name<input id="wn" placeholder="All the Mods 10"></label><label>Server pack zip<input type="file" id="wf" accept=".zip"></label>
       <div class="progress" hidden id="wp"><i></i></div><p class="mute" id="wpt"></p><div><button class="go" id="wgo">Upload and unzip</button></div>`;
     $('#wgo').onclick = () => { const f = $('#wf').files[0]; if (!f) return toast('Choose a zip file first.', true); upload(f, $('#wn').value.trim() || f.name.replace(/\.zip$/i, '')); };

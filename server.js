@@ -7,6 +7,7 @@ const D = require('./lib/discord'), crash = require('./lib/crash'), health = req
 const { Bot } = require('./lib/bot'), { Activity } = require('./lib/activity'), bcheck = require('./lib/backupcheck');
 const rcon = require('./lib/rcon'), { RunState, alive, looksLikeServer, killTree } = require('./lib/runstate');
 const packs = require('./lib/packs'), updater = require('./lib/updater'), ftb = require('./lib/ftb'), wl = require('./lib/whitelist');
+const { DayStats, summaryEmbed } = require('./lib/stats');
 
 const WIN = process.platform === 'win32';
 const ROOT = __dirname;
@@ -44,6 +45,8 @@ cfg.bot = { token: '', adminRoleId: '', ...(cfg.bot || {}) };
 cfg.curseforgeKey = cfg.curseforgeKey || '';
 // Discord sign-ups: 'approve' (an admin approves each request), 'auto' (let anyone in) or 'off'
 cfg.signup = { mode: 'approve', roleId: '', ...(cfg.signup || {}) };
+// the daily summary post: on by default, at 9:00 in the morning (this PC's time)
+cfg.summary = { enabled: true, time: '09:00', lastSent: null, ...(cfg.summary || {}) };
 let saveT = null;
 function save() { clearTimeout(saveT); saveT = setTimeout(() => fs.writeFile(CFG_FILE, JSON.stringify(cfg, null, 2), () => {}), 200); }
 const PORT = Number(process.env.PORT) || cfg.port || 8765;
@@ -172,6 +175,7 @@ class Mc {
     this.busy = null; this.lastBackup = Date.now(); this.warned = {};
     this.restarting = false; this.lastCrash = null; this.mcVersion = null; this.downSince = Date.now();
     this.upd = { phase: 'idle', log: [], plan: null, error: null }; this.latestInfo = null; this.updating = false;
+    this.stats = new DayStats(path.join(DATA, 'stats'), s.id); this.lastTick = Date.now(); this.lastStatsSave = Date.now();
     if (!s.pack) { s.pack = { ...packs.guess(s.name, readProps(s.dir).motd), keepMods: [] }; save(); }
     this.lagCount = 0; this.lagAlerted = false; this.statusSentAt = 0; this.statusBusy = false; this.statusAgain = false;
     // reuse the live status message ServerCheck.ps1 already posted, if it is in this server folder
@@ -268,10 +272,10 @@ class Mc {
       if (this.restarting) { this.restarting = false; discord('start', this.s, `Daily restart finished. Back online${addr ? ` at \`${addr}\`` : ''}.`, `Server is back - ${this.s.name}`); }
       else discord('start', this.s, `${this.s.name} is online (took ${secs}s).${addr ? ` Join at \`${addr}\`.` : ''}`);
     } else if ((m = l.match(/\]:\s*([A-Za-z0-9_]{2,16}) joined the game/))) {
-      this.players.add(m[1]); this.send({ type: 'status', status: this.status() }); this.pushStatus(true);
+      this.players.add(m[1]); this.stats.join(m[1]); this.send({ type: 'status', status: this.status() }); this.pushStatus(true);
       discord('join', this.s, `Players online: ${this.players.size}${this.maxPlayers ? '/' + this.maxPlayers : ''}`, `${m[1]} joined`);
     } else if ((m = l.match(/\]:\s*([A-Za-z0-9_]{2,16}) left the game/))) {
-      this.players.delete(m[1]); this.send({ type: 'status', status: this.status() }); this.pushStatus(true);
+      this.players.delete(m[1]); this.stats.leave(m[1]); this.send({ type: 'status', status: this.status() }); this.pushStatus(true);
       discord('leave', this.s, `Players online: ${this.players.size}${this.maxPlayers ? '/' + this.maxPlayers : ''}`, `${m[1]} left`);
     }
   }
@@ -279,16 +283,19 @@ class Mc {
     let m;
     if ((m = l.match(/There are (\d+) of a max(?: of)? (\d+) players online:?\s*(.*)$/))) {
       this.maxPlayers = +m[2]; this.players = new Set(m[3].split(/,\s*/).map(x => x.trim()).filter(Boolean));
-      if (+m[1] === 0) this.players.clear(); this.send({ type: 'status', status: this.status() });
+      if (+m[1] === 0) this.players.clear();
+      for (const n of this.players) this.stats.join(n);                                   // keep the day's numbers in step with "list"
+      for (const n of Object.keys(this.stats.d.online)) if (!this.players.has(n)) this.stats.leave(n);
+      this.send({ type: 'status', status: this.status() });
     } else if (/overall/i.test(l) && /tps/i.test(l)) {
       const t = l.match(/Mean TPS:\s*([\d.]+)/) || l.match(/([\d.]+)\s*TPS/i); const ms = l.match(/Mean tick time:\s*([\d.]+)/) || l.match(/([\d.]+)\s*ms/);
-      if (t) this.tps = Math.min(20, +t[1]); if (ms) this.mspt = +ms[1]; this.send({ type: 'status', status: this.status() }); this.checkLag();
+      if (t) { this.tps = Math.min(20, +t[1]); this.stats.tps(this.tps); } if (ms) this.mspt = +ms[1]; this.send({ type: 'status', status: this.status() }); this.checkLag();
     } else if ((m = l.match(/TPS from last 1m, 5m, 15m:\s*\*?([\d.]+)/))) { this.tps = Math.min(20, +m[1]); }
   }
   // three low readings in a row (about a minute) = lagging; one alert per lag spell
   checkLag() {
     if (this.tps == null || this.state !== 'running') return;
-    if (this.tps < 15) { if (++this.lagCount >= 3 && !this.lagAlerted) { this.lagAlerted = true; discord('lag', this.s, `TPS has been about ${this.tps.toFixed(1)} for a minute (20 is normal). Players will notice lag. Run \`spark profile\` to find the cause.`); this.pushStatus(true); } }
+    if (this.tps < 15) { if (++this.lagCount >= 3 && !this.lagAlerted) { this.lagAlerted = true; this.stats.count('lag'); discord('lag', this.s, `TPS has been about ${this.tps.toFixed(1)} for a minute (20 is normal). Players will notice lag. Run \`spark profile\` to find the cause.`); this.pushStatus(true); } }
     else if (this.tps >= 18) { if (this.lagAlerted) discord('lag', this.s, `Back to normal: ${this.tps.toFixed(1)} TPS.`, `Lag is over - ${this.s.name}`); this.lagCount = 0; this.lagAlerted = false; }
   }
   write(cmd) { if (!this.child) return false; try { this.child.stdin.write(cmd + '\n'); return true; } catch { return false; } }
@@ -313,7 +320,7 @@ class Mc {
   // stop, back up while the server is off (the safest time), start again
   async dailyRestart() {
     this.info('Daily restart: stopping, backing up, starting again.');
-    this.restarting = true; discord('daily', this.s, 'Saving, backing up and restarting. Back in a few minutes!');
+    this.restarting = true; this.stats.count('restarts'); discord('daily', this.s, 'Saving, backing up and restarting. Back in a few minutes!');
     await this.stop('Daily restart. Back in a few minutes!');
     if (this.s.backup?.onDailyRestart !== false) { try { await this.backup('daily'); } catch (e) { this.info('Daily backup failed: ' + e.message); } }
     await sleep(1500); this.autoRestartBlocked = false; await this.start();
@@ -322,11 +329,12 @@ class Mc {
   exited(code) {
     runState.clearChild(this.s.id);
     const since = this.startedAt || 0;
+    this.stats.everyoneLeft();
     const wasStopping = this.stopping; this.child = null; this.players.clear(); this.ram = this.cpu = this.tps = this.mspt = null; this.lagCount = 0; this.lagAlerted = false;
     const up = this.startedAt ? Math.round((Date.now() - this.startedAt) / 60000) : 0;
     this.startedAt = this.readyAt = null;
     if (wasStopping || code === 0) { this.info(`Server stopped (code ${code}).`); this.setState('stopped'); if (!this.restarting) discord('stop', this.s, `Stopped after ${up} min.`); return; }
-    this.restarting = false;
+    this.restarting = false; this.stats.count('crashes');
     let why = null; try { why = crash.explain(this.dir, since - 5000); } catch {}
     this.lastCrash = why ? { ...why, at: Date.now(), code } : { summary: null, items: [], at: Date.now(), code };
     this.info(`Server crashed or closed unexpectedly (code ${code}).`);
@@ -361,6 +369,8 @@ class Mc {
       } catch {}
     }
     const sys = sysNow || sysStats();
+    this.stats.tick(this.state === 'running', now - this.lastTick); this.lastTick = now;
+    if (now - this.lastStatsSave > 5 * 60000) { this.lastStatsSave = now; this.stats.save(); }
     this.pushStatus(false);
     const pt = { t: now, players: this.child ? this.players.size : null, tps: this.tps, ram: this.ram, cpu: this.cpu, sysCpu: sys.cpu, sysMem: sys.used };
     this.hist.push(pt); if (this.hist.length > 720) this.hist.shift();
@@ -472,7 +482,7 @@ class Mc {
       this.upd.phase = 'starting'; this.updLog('Starting on the new version. The first start takes longer than usual.');
       await this.start();
       if (await this.waitStarted(20 * 60000)) {
-        this.upd.phase = 'done'; this.updLog(`Updated to ${to}. ✓`);
+        this.upd.phase = 'done'; this.updLog(`Updated to ${to}. ✓`); this.stats.update(`Updated from ${from} to ${to}`);
         discord('update', this.s, `Updated from ${from} to **${to}**. Players need ${name} ${to} to join.`, `Updated to ${to} - ${this.s.name}`);
       } else {
         const why = this.lastCrash && this.lastCrash.summary;
@@ -492,6 +502,7 @@ class Mc {
       this.updLog('Putting the old pack back...'); updater.rollback(this.dir, h.id);
       if (restoreWorld && meta.backup) { this.updLog(`Restoring the world from ${meta.backup} (made just before the update)...`); await this.restore(meta.backup); }
       if (this.s.pack) { this.s.pack.installed = meta.from && /\d/.test(meta.from) ? meta.from : null; save(); }
+      this.stats.update(`Rolled back to ${meta.from || 'the previous version'}`);
       this.upd.phase = 'rolledback'; this.updLog(`Rolled back to ${meta.from || 'the old version'}. Starting the server...`);
       discord('update', this.s, `Rolled back to ${meta.from || 'the previous version'}${restoreWorld && meta.backup ? ', with the world from before the update' : ''}.`, `Update rolled back - ${this.s.name}`);
     } catch (e) { this.upd.phase = 'failed'; this.upd.error = e.message; this.updLog('⚠️ ' + e.message); this.updating = false; throw e; }
@@ -520,6 +531,7 @@ class Mc {
       if (live) { this.write('save-on'); live = false; }   // the world can keep saving while the backup is checked
       this.info(`Backup done: ${file} (${mb} MB). Checking it...`);
       const check = await this.checkBackup(file, world);
+      this.stats.backup(check.state);
       if (check.state === 'damaged') {
         this.info(`⚠️ Backup check failed: ${check.detail} Older backups are kept.`);
         discord('backupbad', this.s, `\`${file}\`\n${check.detail}\nYour older backups are kept. Try **Back up now** again; if it fails again, check free disk space.`, `Backup is damaged - ${this.s.name}`);
@@ -614,6 +626,28 @@ function sysStats() {
   return { cpu, used: os.totalmem() - os.freemem(), total: os.totalmem(), cores: c.length };
 }
 let sysNow = null; setInterval(() => { sysNow = sysStats(); }, 5000);
+
+// ---------- daily summary ----------
+function summaryEmbeds(list = [...procs.values()]) {
+  return list.slice(0, 10).map(p => {
+    const disk = health.disk(p.dir), L = p.latestInfo || {};
+    return summaryEmbed(p.s.name, p.stats.snapshot(), { disk, lowDisk: disk && disk.free / 2 ** 30 < cfg.health.minFreeGB, version: p.installedVersion(), packName: p.s.packName, newer: L.newer, latest: L.version });
+  });
+}
+async function sendSummary(who = 'Server Console') {
+  const url = cfg.discord.webhook || cfg.discord.statusWebhook;
+  if (!url) throw new Error('Add a Discord webhook first (Dashboard settings → Discord).');
+  if (!procs.size) throw new Error('No servers are set up yet.');
+  await D.post(url, { username: 'Server Console', embeds: summaryEmbeds() });
+  for (const p of procs.values()) p.stats.reset();
+  cfg.summary.lastSent = new Date().toDateString(); save(); activity.add({ who, action: 'daily summary posted' });
+}
+setInterval(() => {
+  const sm = cfg.summary; if (!sm.enabled || !/^\d\d:\d\d$/.test(sm.time || '')) return;
+  const [h, m] = sm.time.split(':').map(Number), now = new Date(), at = new Date(now); at.setHours(h, m, 0, 0);
+  const late = now - at;   // post once a day, at the time or within two hours after (e.g. if the PC was off)
+  if (late >= 0 && late < 2 * 3600000 && sm.lastSent !== now.toDateString()) sendSummary().catch(e => { console.log('Daily summary failed: ' + e.message); sm.lastSent = now.toDateString(); save(); });
+}, 30000);
 
 // ---------- new pack versions ----------
 async function checkUpdates(p, announce = true) {
@@ -758,6 +792,7 @@ const botHandler = {
       { name: 'restart', description: 'Restart a server (admins only)', options: [srv(true)] },
       { name: 'backup', description: 'Back up the world now (admins only)', options: [srv(true)] },
       { name: 'updates', description: 'Is there a new version of the modpack?', options: [srv(false)] },
+      { name: 'summary', description: "Today's numbers so far: who played, uptime, TPS, backups", options: [srv(false)] },
       { name: 'whitelist', description: 'Manage who can join (admins only)', options: [
         { type: 1, name: 'add', description: 'Let a player join', options: [{ type: 3, name: 'player', description: 'Their Minecraft name', required: true, max_length: 16 }, { ...srv(false), description: 'Which server (all if left out)' }] },
         { type: 1, name: 'remove', description: 'Take a player off the whitelist', options: [{ type: 3, name: 'player', description: 'Their Minecraft name', required: true, max_length: 16 }, { ...srv(false), description: 'Which server (all if left out)' }] },
@@ -787,6 +822,7 @@ const botHandler = {
   async run(name, opts, who) {
     const via = `Discord (${who.name})`;
     if (name === 'updates') return botHandler.updates(opts);
+    if (name === 'summary') return { content: 'So far since the last daily summary:', embeds: summaryEmbeds(pickServers(opts)) };
     if (name === 'whitelist') {
       if (opts.sub === 'requests') return requestsMessage();
       const targets = opts.server ? pickServers(opts) : [...procs.values()]; if (!targets.length) throw new Error('No servers are set up in the console yet.');
@@ -921,6 +957,37 @@ async function extractAndAdd(name, zip) {
   if (r.err) throw new Error('Could not unzip: ' + (r.errOut || r.err.message));
   return addServer(name || safe, dest);
 }
+// Finds Minecraft servers inside a folder (e.g. "E:\MC Servers"), a few levels deep
+function findServers(root, depth = 4) {
+  const found = [], SKIP = new Set(['mods', 'config', 'libraries', 'logs', 'crash-reports', 'backups', 'kubejs', 'defaultconfigs', 'datapacks', 'local', 'world', 'servers', 'node_modules', '.console-update', 'mods-disabled']);
+  const looksLikeServer = d => exists(path.join(d, 'server.properties')) || (exists(path.join(d, 'mods')) && ['startserver.bat', 'startserver.sh', 'run.bat', 'run.sh', 'user_jvm_args.txt'].some(f => exists(path.join(d, f))));
+  const walk = (d, n) => {
+    if (found.length >= 50) return;
+    if (looksLikeServer(d)) { found.push(d); return; }       // don't look inside a server for more servers
+    if (n <= 0) return;
+    let ents = []; try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of ents) if (e.isDirectory() && !e.name.startsWith('.') && !e.name.startsWith('$') && !SKIP.has(e.name.toLowerCase()) && !isWorldDir(path.join(d, e.name))) walk(path.join(d, e.name), n - 1);
+  };
+  walk(path.resolve(root), depth);
+  return found.map(dir => {
+    const props = readProps(dir), added = cfg.servers.find(s => path.resolve(s.dir).toLowerCase() === dir.toLowerCase());
+    // a name from the folders, skipping generic ones like "server" (E:\MC Servers\ATM 10\ATM 10\server -> "ATM 10")
+    const parts = path.relative(path.resolve(root), dir).split(path.sep).filter(x => x && !/^(server|servers|serverfiles.*|files)$/i.test(x));
+    return { dir, name: parts[parts.length - 1] || path.basename(dir), motd: (props.motd || '').replace(/§./g, ''), added: added ? added.name : null, pack: packs.guess(parts.join(' '), props.motd) };
+  });
+}
+const isWorldDir = d => exists(path.join(d, 'level.dat'));
+R('GET', '/api/scan', async (req, res, url) => {
+  const root = url.searchParams.get('path') || ''; if (!root || !exists(root)) throw new Error('That folder does not exist.');
+  json(res, 200, { root: path.resolve(root), servers: findServers(root) });
+});
+R('POST', '/api/servers/many', async (req, res) => {
+  const { servers = [] } = await body(req), added = [], errors = [];
+  for (const x of servers.slice(0, 50)) { try { added.push(serverInfo(addServer(String(x.name || ''), String(x.dir || '')))); } catch (e) { errors.push(`${x.dir}: ${e.message}`); } }
+  activity.add({ who: webWho(req), action: `add ${added.length} server${added.length === 1 ? '' : 's'} from a folder` });
+  json(res, 200, { added, errors });
+});
+
 R('GET', '/api/browse', async (req, res, url) => {
   let p = url.searchParams.get('path');
   if (!p) { if (WIN) { const drives = []; for (const c of 'CDEFGHIJKLMNOPQRSTUVWXYZ') if (exists(c + ':\\')) drives.push({ name: c + ':\\', path: c + ':\\' }); return json(res, 200, { path: '', parent: null, dirs: [{ name: 'Home folder', path: os.homedir() }, { name: 'Desktop', path: path.join(os.homedir(), 'Desktop') }, { name: 'Downloads', path: path.join(os.homedir(), 'Downloads') }, ...drives], files: [] }); } p = os.homedir(); }
@@ -1008,7 +1075,7 @@ R('PUT', '/api/servers/(\\w+)/files', async (req, res, url, [id]) => {
 R('GET', '/api/settings', async (req, res) => {
   const nets = []; for (const [n, list] of Object.entries(os.networkInterfaces())) for (const a of list || []) if (a.family === 'IPv4' && !a.internal) nets.push({ name: n, ip: a.address, tailscale: /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(a.address) });
   json(res, 200, { version: VERSION, discord: cfg.discord, health: cfg.health, eventKeys: EVENT_KEYS, port: PORT, nets, host: os.hostname(),
-    bot: { hasToken: !!cfg.bot.token, adminRoleId: cfg.bot.adminRoleId, ...(bot ? bot.info() : { state: 'off' }) }, hasCfKey: !!cfg.curseforgeKey, signup: cfg.signup });
+    bot: { hasToken: !!cfg.bot.token, adminRoleId: cfg.bot.adminRoleId, ...(bot ? bot.info() : { state: 'off' }) }, hasCfKey: !!cfg.curseforgeKey, signup: cfg.signup, summary: cfg.summary });
 });
 R('PUT', '/api/settings', async (req, res) => {
   const b = await body(req);
@@ -1025,6 +1092,10 @@ R('PUT', '/api/settings', async (req, res) => {
     const k = String(b.curseforgeKey || '').trim();
     if (k && !/^\$2[aby]\$\d\d\$[./\w]{40,}$|^[\w.\-$/]{30,}$/.test(k)) throw new Error("That doesn't look like a CurseForge API key. Copy it from console.curseforge.com → API keys.");
     if (k || b.removeCfKey) { cfg.curseforgeKey = b.removeCfKey ? '' : k; activity.add({ who: webWho(req), action: b.removeCfKey ? 'remove CurseForge key' : 'set CurseForge key' }); }
+  }
+  if (b.summary) {
+    const time = String(b.summary.time || cfg.summary.time).trim(); if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new Error('Pick a time for the daily summary, like 09:00.');
+    cfg.summary = { ...cfg.summary, enabled: b.summary.enabled !== false, time };
   }
   if (b.signup) {
     const mode = ['approve', 'auto', 'off'].includes(b.signup.mode) ? b.signup.mode : cfg.signup.mode, role = String(b.signup.roleId ?? '').trim();
@@ -1094,6 +1165,9 @@ R('POST', '/api/signups/(\\w+)/(approve|deny)', async (req, res, url, [id, what]
   json(res, 200, { list: signups.recent(100) });
 });
 
+R('POST', '/api/summary/send', async (req, res) => { await sendSummary(webWho(req)); json(res, 200, { ok: true }); });
+R('GET', '/api/summary', async (req, res) => json(res, 200, { servers: [...procs.values()].map(p => ({ id: p.s.id, name: p.s.name, ...p.stats.snapshot() })) }));
+
 R('GET', '/api/activity', async (req, res) => json(res, 200, { items: activity.recent(300) }));
 R('POST', '/api/discord-test', async (req, res) => { const { webhook } = await body(req); await D.post(webhook || cfg.discord.webhook || cfg.discord.statusWebhook, { username: 'Server Console', embeds: [D.alertEmbed('info', 'Test message', 'Your Server Console can post to this channel.')] }); json(res, 200, { ok: true }); });
 
@@ -1148,6 +1222,7 @@ let shuttingDown = false;
 async function shutdown() {
   if (shuttingDown) return; shuttingDown = true;
   console.log('Stopping servers...'); await Promise.all([...procs.values()].filter(p => p.child).map(p => p.stop('Server Console closing')));
+  for (const p of procs.values()) { p.stats.everyoneLeft(); p.stats.save(); }
   runState.markClean(); process.exit(0);
 }
 process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown);

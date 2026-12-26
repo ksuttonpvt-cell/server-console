@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.0 — daily summary, find servers in a folder
+
+- **Daily summary in Discord**, each morning at a time you choose: for each server, who played
+  and for how long, the peak and new players, uptime and crashes, daily restart, average and
+  lowest TPS, lag spells, backups (and whether they checked out), disk space, pack version and
+  updates. Green, yellow or red at a glance. **Post one now** in Dashboard settings, and
+  **`/summary`** in Discord shows the numbers so far. The numbers survive a console restart.
+- **Find servers in a folder:** Add server → point at the folder you keep your servers in
+  (like `E:\MC Servers`), tick the ones found, name them, add them all at once.
+- "FTB E2" is recognised as FTB Evolution 2 for update checks.
+
 ## 1.2.0 — whitelist and sign-ups from Discord
 
 - **`/whitelist add / remove / list`** for admins: names are checked with Mojang (typos are
