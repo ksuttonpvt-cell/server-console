@@ -130,3 +130,9 @@ td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left;font-s
 .problem{display:flex;gap:12px;align-items:flex-start;padding:12px 4px;border-bottom:1px solid var(--line);flex-wrap:wrap}
 .problem .grow{flex:1 1 260px}
 .problem.minor{opacity:.75}
+
+/* announcements */
+.annrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px 2px;border-bottom:1px solid var(--line)}
+.annrow input[data-atext]{flex:1 1 260px;margin:0}
+.annrow select{width:auto;flex:0 0 auto}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}

@@ -441,9 +441,33 @@ async function tabSettings(m) {
     </div><div class="row" style="margin-top:10px"><button type="button" class="sm" id="jcheck">Check Java</button><span id="jres" class="mute" style="font-size:14px"></span></div></details>
   </div>
   <div class="row"><button class="go">Save settings</button><span class="mute" style="font-size:14px">Game settings take effect the next time the server starts.</span></div>
+  <div class="card stack" id="annc"><div class="head2"><h2>Announcements</h2><button type="button" class="sm" id="annadd">+ Add a message</button></div>
+    <p class="mute">Messages posted in game chat on a timer, only while someone is online. Good for your Discord link, the restart time or how to claim land.</p>
+    <div class="list" id="annl"></div>
+    <div class="row"><button type="button" class="go" id="annsave">Save announcements</button><span class="mute" style="font-size:13px" id="anninfo"></span></div></div>
   <div class="card"><h3>Remove from dashboard</h3><p class="mute">Removes this server from the list. Its files and world stay where they are.</p><button type="button" class="ghost" id="rm">Remove ${esc(s.name)}</button></div></form>`;
   $('#s_ram').oninput = e => $('#ramv').textContent = e.target.value + ' GB';
   $('#jcheck').onclick = tryIt(async () => { await saveServer({ javaPath: $('#s_java').value }); const r = await api('GET', `/api/servers/${S.cur}/java`), need = r.needed || 21; $('#jres').textContent = r.major ? `Uses Java ${r.major} (${r.path})${r.major !== need ? ` — this pack needs Java ${need}. Install it from adoptium.net or set the path.` : ' ✓'}` : `Java not found. Install Java ${need} (Adoptium Temurin) or set the path.`; });
+  // announcements editor
+  const EVERY = [5, 10, 15, 30, 45, 60, 90, 120, 180, 240, 360, 720, 1440];
+  const everyName = n => n < 60 ? `${n} minutes` : n === 60 ? '1 hour' : n % 60 ? `${(n / 60).toFixed(1)} hours` : `${n / 60} hours`;
+  const EXAMPLES = ['Join our Discord for help and server news!', 'The server restarts every day at 2:00 AM. You get a warning first.', 'Claim your land on the map (press M) so nobody can grief it.'];
+  let ann = (s.announcements || []).map(a => ({ ...a }));
+  const drawAnn = () => {
+    $('#annl').innerHTML = ann.length ? ann.map((a, i) => `<div class="annrow"><label class="chk" title="On/off"><input type="checkbox" data-aon="${i}" ${a.enabled !== false ? 'checked' : ''}><span class="vh">On</span></label>
+      <input data-atext="${i}" value="${esc(a.text)}" maxlength="200" placeholder="${esc(EXAMPLES[i % EXAMPLES.length])}" aria-label="Message">
+      <select data-aevery="${i}" aria-label="How often">${EVERY.map(n => `<option value="${n}" ${+a.everyMin === n ? 'selected' : ''}>every ${everyName(n)}</option>`).join('')}</select>
+      <button type="button" class="sm ghost" data-asend="${i}">Send now</button><button type="button" class="sm ghost" data-adel="${i}" aria-label="Delete">Delete</button></div>`).join('')
+      : `<p class="empty">No announcements yet. Add one, for example: "${esc(EXAMPLES[0])}"</p>`;
+    $$('[data-atext]').forEach(x => x.oninput = () => ann[x.dataset.atext].text = x.value);
+    $$('[data-aevery]').forEach(x => x.onchange = () => ann[x.dataset.aevery].everyMin = +x.value);
+    $$('[data-aon]').forEach(x => x.onchange = () => ann[x.dataset.aon].enabled = x.checked);
+    $$('[data-adel]').forEach(x => x.onclick = () => { ann.splice(+x.dataset.adel, 1); drawAnn(); $('#anninfo').textContent = 'Not saved yet.'; });
+    $$('[data-asend]').forEach(x => x.onclick = tryIt(async () => { const t = ann[x.dataset.asend].text.trim(); if (!t) throw new Error('Type a message first.'); await api('POST', `/api/servers/${S.cur}/announce`, { text: t }); toast('Sent to the game'); }));
+  };
+  drawAnn();
+  $('#annadd').onclick = () => { if (ann.length >= 20) return toast('Up to 20 announcements.', true); ann.push({ text: ann.length < EXAMPLES.length ? EXAMPLES[ann.length] : '', everyMin: 60, enabled: true }); drawAnn(); $('#anninfo').textContent = 'Not saved yet.'; const last = $$('[data-atext]').pop(); last && last.focus(); };
+  $('#annsave').onclick = tryIt(async () => { const sv = await saveServer({ announcements: ann.map(a => ({ id: a.id, text: a.text, everyMin: +a.everyMin, enabled: a.enabled !== false })) }); ann = (sv.announcements || []).map(a => ({ ...a })); drawAnn(); $('#anninfo').textContent = ''; toast('Announcements saved'); });
   $('#rm').onclick = tryIt(async () => { if (!await confirmDlg(`Remove ${s.name}?`, 'The files and world are not deleted.', 'Remove', 'stop')) return; await api('DELETE', `/api/servers/${S.cur}`); S.cur = null; boot(); });
   $('#sf').onsubmit = tryIt(async e => {
     e.preventDefault();

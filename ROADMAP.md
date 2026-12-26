@@ -25,6 +25,7 @@ controlled from a browser (PC or phone) and from Discord.
 - Self-restart: the console starts itself again after a crash, takes back servers that
   kept running (stopping them through RCON when possible), and gives up after 4 crashes
   in 10 minutes.
+- Scheduled announcements in game chat, only while players are online.
 
 ## Phase 3: one-click pack updates ✅
 - Watch CurseForge (no key needed) and FTB for new pack versions; Discord alert and `/updates`.

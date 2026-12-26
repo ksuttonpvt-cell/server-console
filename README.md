@@ -58,6 +58,9 @@ and from now on start and stop servers from the console.
 - **Files:** browse and edit configs, `server.properties` and logs. The old version is kept as `.bak`.
 - **Server settings:** memory, game settings, all of `server.properties`, restart after a
   crash, daily restart with warnings, start with the console.
+- **Announcements:** messages posted in game chat on a timer (your Discord link, the
+  restart time, how to claim land), only while someone is online. Server settings →
+  Announcements; each has its own timer, an on/off switch and **Send now**.
 - **Right Java automatically** and **NeoForge installed automatically** after a pack update.
 - **Add server:** add another server folder, or import a server pack zip.
 
@@ -183,3 +186,4 @@ Discord (`test/mockdiscord.js`), no real Discord or Minecraft needed:
 - `node test/selfrestart.js` — the console crashing and restarting, taking servers back, giving up
 - `node test/rcon.js` — the RCON client
 - `node test/updates.js` — version checks, update preview, applying, a failed update, rollback
+- `node test/announce.js` — scheduled announcements

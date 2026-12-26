@@ -153,6 +153,7 @@ function discord(kind, server, text, title) {
 }
 
 // ---------- server process manager ----------
+const ANNOUNCE_UNIT = Number(process.env.MCD_ANNOUNCE_UNIT_MS) || 60000; // one minute (tests make it shorter)
 const POLL_RE = /There are \d+ of a max|Mean tick time|Mean TPS|ms\/tick|TPS from last|\bTPS:|Turned off world auto-saving|Turned on world auto-saving|Automatic saving is now (enabled|disabled)|Saving the game \(this may take a moment!\)|Saved the game/;
 const procs = new Map();
 
@@ -364,7 +365,23 @@ class Mc {
   cpuFrom(ms, now) { if (this.lastCpu && ms >= this.lastCpu.ms) this.cpu = Math.min(100, ((ms - this.lastCpu.ms) / (now - this.lastCpu.t)) / os.cpus().length * 100); this.lastCpu = { ms, t: now }; }
 
   // scheduled backups and daily restart
+  // ---- scheduled announcements: only while players are online, one per check so they never pile up ----
+  announce(a) {
+    const text = String(a.text || '').replace(/[\r\n]+/g, ' ').replace(/§/g, '').trim(); if (!text || this.state !== 'running') return false;
+    this.write(`tellraw @a ${JSON.stringify({ text: '[Server] ' + text, color: a.color || 'aqua' })}`);
+    this.info('Announcement: ' + text); return true;
+  }
+  announcements() {
+    const list = (this.s.announcements || []).filter(a => a.enabled && a.text);
+    if (this.state !== 'running' || !this.players.size || !list.length) { this.annSince = null; return; }
+    const now = Date.now(); if (!this.annSince) this.annSince = now;    // the clock starts when someone is online
+    this.annLast = this.annLast || {};
+    const due = list.filter(a => now - (this.annLast[a.id] || this.annSince) >= a.everyMin * ANNOUNCE_UNIT)
+      .sort((x, y) => (this.annLast[x.id] || this.annSince) - (this.annLast[y.id] || this.annSince))[0];
+    if (due && this.announce(due)) this.annLast[due.id] = now;
+  }
   schedules() {
+    this.announcements();
     const b = this.s.backup || {};
     if (b.everyHours > 0 && this.state === 'running' && !this.busy && Date.now() - this.lastBackup > b.everyHours * 3600000) this.backup('scheduled').catch(() => {});
     const r = this.s.dailyRestart;
@@ -812,6 +829,15 @@ R('GET', '/api/servers/(\\w+)', async (req, res, url, [id]) => json(res, 200, { 
 R('PUT', '/api/servers/(\\w+)', async (req, res, url, [id]) => {
   const p = srv(id), b = await body(req), s = p.s;
   for (const k of ['name', 'javaPath', 'customCmd', 'dailyRestart', 'address', 'packName']) if (k in b) s[k] = String(b[k] || '').trim();
+  if (Array.isArray(b.announcements)) {
+    if (b.announcements.length > 20) throw new Error('Up to 20 announcements.');
+    s.announcements = b.announcements.map(a => {
+      const text = String(a.text || '').replace(/[\r\n]+/g, ' ').replace(/§/g, '').trim().slice(0, 200), everyMin = Math.round(+a.everyMin);
+      if (!text) throw new Error('An announcement is empty. Type a message or delete it.');
+      if (!(everyMin >= 5 && everyMin <= 1440)) throw new Error('Announcements can repeat every 5 minutes to every 24 hours.');
+      return { id: /^[\w-]{1,20}$/.test(a.id || '') ? a.id : crypto.randomBytes(4).toString('hex'), text, everyMin, enabled: a.enabled !== false };
+    });
+  }
   procs.get(id).pushStatus(true); if ('name' in b) refreshBot(); logAct(webWho(req), 'change settings', s);
   if ('autoRestart' in b) s.autoRestart = !!b.autoRestart;
   if ('autoStart' in b) {
@@ -835,6 +861,11 @@ R('GET', '/api/servers/(\\w+)/java', async (req, res, url, [id]) => {
   json(res, 200, { ok: !r.err || !!m, text: txt.split('\n').find(l => /version/i.test(l)) || txt.split('\n')[0] || (r.err && r.err.message), major: m ? (+m[1] === 1 ? +m[2] : +m[1]) : null, needed: javaNeeded(p.s.dir), path: java });
 });
 for (const a of ['start', 'stop', 'restart', 'kill']) R('POST', `/api/servers/(\\w+)/${a}`, async (req, res, url, [id]) => { const p = srv(id); logAct(webWho(req), a, p.s); p[a]().catch(e => p.info(e.message)); json(res, 200, { ok: true }); });
+R('POST', '/api/servers/(\\w+)/announce', async (req, res, url, [id]) => {
+  const p = srv(id), { text } = await body(req);
+  if (!p.announce({ text })) throw new Error(p.state === 'running' ? 'Type a message first.' : 'The server is not running.');
+  logAct(webWho(req), 'announce', p.s, String(text).slice(0, 200)); json(res, 200, { ok: true });
+});
 R('POST', '/api/servers/(\\w+)/command', async (req, res, url, [id]) => { const { cmd } = await body(req); const ok = srv(id).command(cmd); if (ok) logAct(webWho(req), 'command', srv(id).s, String(cmd).slice(0, 200)); json(res, ok ? 200 : 400, ok ? { ok } : { error: 'Server is not running.' }); });
 R('GET', '/api/servers/(\\w+)/events', async (req, res, url, [id]) => {
   const p = srv(id);

@@ -29,5 +29,6 @@ process.stdin.on('data', d => {
       fs.copyFileSync(process.env.FAKE_CRASH, path.join('crash-reports', 'crash-test-fml.txt'));
       process.exit(1);
     } else if (cmd.startsWith('say ')) say(`[Server] ${cmd.slice(4)}`);
+    else if (cmd.startsWith('tellraw @a ')) { try { say(JSON.parse(cmd.slice(11)).text); } catch { say('bad tellraw'); } }
   }
 });
