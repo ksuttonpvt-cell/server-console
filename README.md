@@ -6,37 +6,16 @@ browser on that PC or on your phone. It keeps your Discord up to date by itself.
 Built with All the Mods 10 and FTB Evolution 2 in mind; works with other
 NeoForge and Forge packs too. See [ROADMAP.md](ROADMAP.md) for what's coming.
 
-## First time
+## Install
 
-1. Install **Node.js** (LTS) from https://nodejs.org. Nothing else needs installing.
-2. Install the **Java** your packs need, from https://adoptium.net:
-   Java 21 for All the Mods 10, Java 25 for FTB Evolution 2. Keep both.
-3. Put this folder somewhere permanent, e.g. `C:\Server Console`.
-4. Double-click **Start Server Console.bat**. Your browser opens at http://localhost:8765.
-   - If Windows Firewall asks, tick **Private networks** and click Allow (needed for your phone).
-5. Choose a password.
-6. Click **Server already on this PC** and pick your server folder (the one with
-   `startserver.bat`, `mods` and `server.properties`).
-7. Check the settings and click **Save and open dashboard**.
+1. Download the newest **Server-Console-x.y.z.zip** from this repository's **Releases** page and extract it.
+2. Double-click **Install Server Console.bat**. It checks Node.js, installs to
+   `C:\Server Console`, makes Desktop / Start menu / start-with-Windows shortcuts, and can
+   bring over the older dashboard's settings.
+3. Follow **[SETUP.md](SETUP.md)**: password, adding your servers, RCON, Discord, phone access.
 
-**Only one program should start the server.** Close any old server window first,
-and from now on start and stop servers from the console.
-
-## Coming from the old dashboard + ServerCheck.ps1
-
-1. Click **Stop** for each running server, then press **Ctrl+C** in the old dashboard window.
-2. Copy everything from this folder **over** your old dashboard folder, then delete the old
-   `Start Dashboard.bat`. **Keep the `data` folder**: it has your password, servers and backups.
-3. **Retire ServerCheck.ps1:** close the "Server Watch" window. The console now does its job.
-   Don't run both, or Discord gets every message twice.
-4. In `shell:startup` (Win+R), replace old shortcuts (Start ATM10 Server, Start Dashboard)
-   with one for **Start Server Console.bat**.
-5. Open **Dashboard settings → Discord** and paste in the same two webhook URLs
-   `ServerCheck.ps1` used (the `#server-status` one and the `#server-alerts` one), and the
-   join address `bloom.playit.plus`. The console keeps editing the same status message
-   ServerCheck.ps1 posted, if it can.
-6. In each server's **Server settings**: daily restart time (e.g. 02:00), tick
-   **Start this server when the console opens**, short pack name (e.g. ATM10).
+Updating: run the installer from a newer zip; your settings and backups are kept.
+See [CHANGELOG.md](CHANGELOG.md) for what changed.
 
 ## What it does
 

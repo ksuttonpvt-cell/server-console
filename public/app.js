@@ -518,7 +518,8 @@ async function renderGlobal() {
       <li>Type <code>/status</code> in any channel. The commands can take a minute to appear the first time.</li></ol></details>
   </form>
   <div class="card"><div class="head2"><h2>Activity</h2><button class="sm ghost" id="actr">Refresh</button></div><p class="mute" style="font-size:13px">Who started, stopped, backed up or changed things, from this page or Discord.</p><div class="list" id="actl"><p class="empty">Loading…</p></div></div>
-  <form class="card stack" id="pwf"><h2>Change password</h2><div class="grid"><label>Current password<input type="password" id="op" autocomplete="current-password" required></label><label>New password<input type="password" id="np" autocomplete="new-password" minlength="6" required></label></div><div><button class="go">Change password</button></div><p class="mute" style="font-size:13px">This logs out every other device.</p></form></main>`;
+  <form class="card stack" id="pwf"><h2>Change password</h2><div class="grid"><label>Current password<input type="password" id="op" autocomplete="current-password" required></label><label>New password<input type="password" id="np" autocomplete="new-password" minlength="6" required></label></div><div><button class="go">Change password</button></div><p class="mute" style="font-size:13px">This logs out every other device.</p></form>
+  <p class="mute" style="text-align:center;font-size:13px">Server Console ${esc(j.version || '')}</p></main>`;
   bindTop();
   $('#back').onclick = () => S.servers.length ? openServer(S.cur || S.servers[0].id) : renderWizard();
   $('#dset').onsubmit = tryIt(async e => { e.preventDefault(); const events = {}; $$('[data-ev]').forEach(c => events[c.dataset.ev] = c.checked);

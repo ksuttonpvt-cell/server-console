@@ -10,6 +10,7 @@ const packs = require('./lib/packs'), updater = require('./lib/updater');
 
 const WIN = process.platform === 'win32';
 const ROOT = __dirname;
+const VERSION = (() => { try { return require('./package.json').version; } catch { return 'dev'; } })();
 const DATA = path.join(ROOT, 'data');
 const PUB = path.join(ROOT, 'public');
 const CFG_FILE = path.join(DATA, 'config.json');
@@ -783,7 +784,7 @@ function addServer(name, dir) {
 const routes = [];
 const R = (m, re, fn) => routes.push({ m, re: new RegExp('^' + re + '$'), fn });
 
-R('GET', '/api/state', async (req, res) => json(res, 200, { needsPassword: !cfg.auth, authed: authed(req) }));
+R('GET', '/api/state', async (req, res) => json(res, 200, { needsPassword: !cfg.auth, authed: authed(req), version: VERSION }));
 R('POST', '/api/setup', async (req, res) => {
   if (cfg.auth) return json(res, 400, { error: 'Already set up' });
   const { password } = await body(req); if (!password || password.length < 6) return json(res, 400, { error: 'Use at least 6 characters.' });
@@ -904,7 +905,7 @@ R('PUT', '/api/servers/(\\w+)/files', async (req, res, url, [id]) => {
 });
 R('GET', '/api/settings', async (req, res) => {
   const nets = []; for (const [n, list] of Object.entries(os.networkInterfaces())) for (const a of list || []) if (a.family === 'IPv4' && !a.internal) nets.push({ name: n, ip: a.address, tailscale: /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(a.address) });
-  json(res, 200, { discord: cfg.discord, health: cfg.health, eventKeys: EVENT_KEYS, port: PORT, nets, host: os.hostname(),
+  json(res, 200, { version: VERSION, discord: cfg.discord, health: cfg.health, eventKeys: EVENT_KEYS, port: PORT, nets, host: os.hostname(),
     bot: { hasToken: !!cfg.bot.token, adminRoleId: cfg.bot.adminRoleId, ...(bot ? bot.info() : { state: 'off' }) }, hasCfKey: !!cfg.curseforgeKey });
 });
 R('PUT', '/api/settings', async (req, res) => {
@@ -1014,7 +1015,7 @@ const server = http.createServer(async (req, res) => {
   } catch (e) { if (!res.headersSent) json(res, e.code === 404 ? 404 : 400, { error: e.message }); }
 });
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`\n  Server Console is running.\n  On this PC:   http://localhost:${PORT}`);
+  console.log(`\n  Server Console ${VERSION} is running.\n  On this PC:   http://localhost:${PORT}`);
   for (const list of Object.values(os.networkInterfaces())) for (const a of list || []) if (a.family === 'IPv4' && !a.internal) console.log(`  On your Wi-Fi/Tailscale: http://${a.address}:${PORT}`);
   console.log('\n  Keep this window open. Close it to stop the dashboard (it stops running servers too).\n');
 });
