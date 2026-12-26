@@ -3,7 +3,7 @@
   "version": "1.3.0",
   "private": true,
   "description": "Runs and watches your Minecraft servers on your own Windows PC, from a browser and from Discord.",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "engines": { "node": ">=22" },
   "scripts": {
     "start": "node server.js",

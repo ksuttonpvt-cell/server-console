@@ -186,3 +186,7 @@ Discord (`test/mockdiscord.js`), no real Discord or Minecraft needed:
 - `node test/whitelist.js` — /whitelist, /signup with approve buttons and DMs, sign-up modes
 - `node test/summary.js` — the daily summary's numbers, a console restart, the automatic post
 - `node test/scan.js` — finding servers in a folder
+
+## License
+
+MIT, see [LICENSE](LICENSE). Free to use, change and share, with no warranty.
