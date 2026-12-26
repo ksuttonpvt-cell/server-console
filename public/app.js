@@ -115,7 +115,7 @@ function refresh(full) {
   if (S.tab === 'console' && full) fillLog($('#logbig'));
 }
 function renderTab() {
-  const m = $('#main'); if (!m) return;
+  const m = $('#main'); if (!m) return; document.body.classList.remove('fit');
   ({ overview: tabOverview, console: tabConsole, players: tabPlayers, backups: tabBackups, updates: tabUpdates, health: tabHealth, files: tabFiles, settings: tabSettings })[S.tab || 'overview'](m);
   controls();
 }
@@ -215,11 +215,27 @@ function bindTerm(id) {
   f.onsubmit = e => { e.preventDefault(); const v = inp.value.trim(); if (!v) return; S.cmdHist.push(v); S.cmdPos = S.cmdHist.length; inp.value = ''; send(v); };
   inp.onkeydown = e => { if (e.key === 'ArrowUp' && S.cmdPos > 0) { inp.value = S.cmdHist[--S.cmdPos]; e.preventDefault(); } else if (e.key === 'ArrowDown') { S.cmdPos = Math.min(S.cmdHist.length, S.cmdPos + 1); inp.value = S.cmdHist[S.cmdPos] || ''; } };
 }
+// Make the big console fill the rest of the window, so the page itself doesn't scroll
+function fitTerm() {
+  const out = $('#logbig'); if (!out) return;
+  document.body.classList.add('fit');                       // trims the space under the page on this tab
+  out.style.height = '300px';
+  const main = out.closest('main') || document.body;
+  const extra = main.getBoundingClientRect().bottom + window.scrollY - window.innerHeight;   // how much too tall (or short) the page is
+  out.style.height = Math.max(220, 300 - extra) + 'px';
+}
+addEventListener('resize', () => { if (S.tab === 'console') fitTerm(); else document.body.classList.remove('fit'); });
 function tabConsole(m) {
   const F = [['all', 'Everything'], ['chat', 'Chat & commands'], ['problems', 'Warnings & errors'], ['dash', 'Dashboard messages']];
   m.innerHTML = `<div class="head2"><div class="filters">${F.map(([k, n]) => `<button class="sm ${S.filter === k ? 'go' : 'ghost'}" data-f="${k}">${n}</button>`).join('')}</div><button class="sm ghost" id="copyLog">Copy log</button></div>${termHtml('logbig', 'big')}
-  <p class="mute" style="font-size:13px;margin-top:8px">Up and down arrows bring back earlier commands. You don't need the leading slash.</p>`;
+  <div class="row" style="margin-top:8px;justify-content:space-between;flex-wrap:nowrap"><p class="mute" style="font-size:13px;margin:0">Scroll the log with your mouse wheel; it stays put while you read and follows new lines again when you scroll back to the bottom. Up and down arrows bring back earlier commands.</p><button class="sm ghost" id="toEnd" hidden>↓ Jump to newest</button></div>`;
   bindTerm('logbig'); fillLog($('#logbig'));
+  window.scrollTo(0, 0); fitTerm();
+  const out = $('#logbig'), toEnd = $('#toEnd'); out.scrollTop = out.scrollHeight;
+  const showEnd = on => { toEnd.style.visibility = on ? 'visible' : 'hidden'; };
+  showEnd(false); toEnd.hidden = false;
+  out.onscroll = () => showEnd(out.scrollHeight - out.scrollTop - out.clientHeight >= 60);
+  toEnd.onclick = () => { out.scrollTop = out.scrollHeight; showEnd(false); };
   $$('[data-f]').forEach(b => b.onclick = () => { S.filter = b.dataset.f; tabConsole(m); });
   $('#copyLog').onclick = tryIt(async () => { await navigator.clipboard.writeText(S.log.filter(passes).map(e => e.line).join('\n')); toast('Log copied'); });
 }
@@ -503,6 +519,25 @@ async function tabSettings(m) {
 
 // ---------------- global settings ----------------
 const EVENTS = [['start', 'Server came online'], ['stop', 'Server stopped'], ['crash', 'Server crashed (with the reason)'], ['join', 'Player joined'], ['leave', 'Player left'], ['backup', 'Backup finished'], ['daily', 'Daily restart started'], ['lag', 'Server is lagging'], ['disk', 'Disk space is low'], ['update', 'New pack version / update done'], ['signup', 'Sign-up requests']];
+// the "Console updates" card: what's new, Update now, Undo, and progress while it installs
+function drawCU(c) {
+  const o = $('#custate'); if (!o) return; $('#cuver').textContent = 'Version ' + c.version;
+  const L = c.last, J = c.job, when = t => t ? fmtDate(t) : '';
+  if (J.phase === 'working' || J.phase === 'restarting') {
+    o.innerHTML = `<b>${J.phase === 'restarting' ? 'Restarting the console…' : 'Installing the update…'}</b><div class="term small" style="margin-top:6px"><div class="out">${J.log.map(e => `<div class="info">${esc(e.msg)}</div>`).join('')}</div></div>`;
+    clearTimeout(drawCU.t); drawCU.t = setTimeout(() => api('GET', '/api/console-update').then(x => { if (x.version !== c.version) { toast(`Updated to ${x.version}. Reloading…`); setTimeout(() => location.reload(), 1500); } else drawCU(x); }).catch(() => drawCU(c)), 2000);
+    return;
+  }
+  let h = '';
+  if (J.error) h += `<p class="badc">${esc(J.error)}</p>`;
+  if (!L) h += `<p>Not checked yet. Click <b>Check now</b>.</p>`;
+  else if (!L.available) h += `<p class="ok"><b>✓ Up to date.</b> <span class="mute">Checked ${esc(when(L.checkedAt))}.</span></p>${L.skipped.length ? `<p class="warnc" style="font-size:14px">The start script changed too. To get it, download the console again and run Install Server Console.bat once.</p>` : ''}`;
+  else h += `<div class="callout"><b>🆕 Update ready${L.latest && L.latest !== c.version ? `: ${esc(c.version)} → ${esc(L.latest)}` : ''}</b><div class="mute" style="font-size:14px">${L.changed.length} file${L.changed.length === 1 ? '' : 's'} changed${L.removed.length ? `, ${L.removed.length} removed` : ''}${L.message ? ` · “${esc(L.message)}”` : ''}${L.date ? ` · ${esc(when(L.date))}` : ''}</div>${L.notes ? `<pre class="notes">${esc(L.notes)}</pre>` : ''}<div class="row" style="margin-top:8px"><button type="button" class="go" id="cuinstall">Update now</button><span class="mute" style="font-size:13px">Running servers are stopped cleanly and started again; players get a 1-minute warning.</span></div></div>`;
+  if (c.canUndo) h += `<p style="margin-top:8px"><button type="button" class="sm ghost" id="cuundo">Undo the last console update</button> <span class="mute" style="font-size:13px">Installed ${esc(when(c.updatedAt))}</span></p>`;
+  o.innerHTML = h;
+  $('#cuinstall') && ($('#cuinstall').onclick = tryIt(async () => { if (!await confirmDlg('Update the Server Console now?', 'Running servers will be stopped cleanly and started again after the update. Players get a 1-minute warning.', 'Update now', 'go')) return; await api('POST', '/api/console-update/install'); drawCU({ ...c, job: { phase: 'working', log: [] } }); }));
+  $('#cuundo') && ($('#cuundo').onclick = tryIt(async () => { if (!await confirmDlg('Undo the last console update?', 'The files from before the update are put back and the console restarts. Running servers are stopped and started again.', 'Undo', 'stop')) return; await api('POST', '/api/console-update/undo'); drawCU({ ...c, job: { phase: 'restarting', log: [] } }); }));
+}
 async function renderGlobal() {
   if (S.es) { S.es.close(); S.es = null; }
   const j = await api('GET', '/api/settings'), ts = j.nets.find(n => n.tailscale), lan = j.nets.filter(n => !n.tailscale);
@@ -522,6 +557,12 @@ async function renderGlobal() {
     <label>Warn me when free disk space drops below (GB)<input id="minfree" type="number" min="1" value="${esc(j.health?.minFreeGB ?? 20)}"></label>
     <div class="grid">${EVENTS.map(([k, n]) => `<label class="chk"><input type="checkbox" data-ev="${k}" ${j.discord.events?.[k] ? 'checked' : ''}>${n}</label>`).join('')}</div>
     <div class="row"><button class="go">Save</button><button type="button" id="wtest">Send test message</button></div></form>
+  <form class="card stack" id="cuf"><div class="head2"><h2>Console updates</h2><span class="mute" style="font-size:14px" id="cuver"></span></div>
+    <p class="mute">Gets new versions of the Server Console from GitHub, downloading only the files that changed. Your settings, servers and backups are never touched.</p>
+    <div id="custate" class="mute">Checking…</div>
+    <div class="grid"><label>When there's an update<select id="cumode">${[['notify', 'Tell me (Discord + here), I click Update'], ['auto', 'Install it automatically at the time below'], ['off', 'Never check']].map(([k, n]) => `<option value="${k}" ${(j.selfUpdate || {}).mode === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+      <label>Automatic installs at<input type="time" id="cutime" value="${esc((j.selfUpdate || {}).time || '04:00')}"><span class="hint">Only when nobody is playing. Running servers are stopped cleanly and started again.</span></label></div>
+    <div class="row"><button class="go">Save</button><button type="button" class="ghost" id="cucheck">Check now</button></div></form>
   <form class="card stack" id="sumf"><h2>Daily summary</h2>
     <p class="mute">Once a day, a post in your alerts channel for each server: who played and for how long, the peak, new players, uptime and crashes, TPS, backups, disk space and pack version.</p>
     <div class="grid"><label class="chk"><input type="checkbox" id="sumon" ${(j.summary || {}).enabled !== false ? 'checked' : ''}>Post a daily summary</label>
@@ -557,6 +598,9 @@ async function renderGlobal() {
   $('#dset').onsubmit = tryIt(async e => { e.preventDefault(); const events = {}; $$('[data-ev]').forEach(c => events[c.dataset.ev] = c.checked);
     await api('PUT', '/api/settings', { discord: { webhook: $('#wh').value, statusWebhook: $('#swh').value, address: $('#addr').value, liveStatus: $('#live').checked, events }, health: { minFreeGB: +$('#minfree').value } }); toast('Discord settings saved'); });
   $('#wtest').onclick = tryIt(async () => { const w = $('#wh').value || $('#swh').value; if (!w) throw new Error('Paste a webhook URL first.'); await api('POST', '/api/discord-test', { webhook: w }); toast('Test message sent. Check your Discord channel.'); });
+  $('#cuf').onsubmit = tryIt(async e => { e.preventDefault(); await api('PUT', '/api/settings', { selfUpdate: { mode: $('#cumode').value, time: $('#cutime').value } }); toast('Saved'); });
+  $('#cucheck').onclick = tryIt(async () => { $('#custate').textContent = 'Checking GitHub…'; await api('POST', '/api/console-update/check'); drawCU(await api('GET', '/api/console-update')); });
+  api('GET', '/api/console-update').then(drawCU).catch(e => { $('#custate').textContent = e.message; });
   $('#sumf').onsubmit = tryIt(async e => { e.preventDefault(); await api('PUT', '/api/settings', { summary: { enabled: $('#sumon').checked, time: $('#sumtime').value } }); toast('Daily summary saved'); });
   $('#sumnow').onclick = tryIt(async () => { if (!await confirmDlg('Post a summary now?', 'It goes to your alerts channel and starts a new day of numbers, so tomorrow\'s summary covers the time from now.', 'Post now', 'go')) return; await api('POST', '/api/summary/send'); toast('Summary posted in Discord'); renderGlobal(); });
   $('#cff').onsubmit = tryIt(async e => { e.preventDefault(); if (!$('#cfk').value.trim()) throw new Error('Paste the key first.'); await api('PUT', '/api/settings', { curseforgeKey: $('#cfk').value }); toast('CurseForge key saved'); renderGlobal(); });

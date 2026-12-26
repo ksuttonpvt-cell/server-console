@@ -77,7 +77,7 @@ main{max-width:1240px;margin:0 auto;padding:20px max(16px,3vw) 60px}
 .term .out div.err{color:#ff9e8f}.term .out div.warn{color:#f2d36b}.term .out div.cmd{color:#8fd8ff}.term .out div.info{color:#b4f08f;font-weight:600}.term .out div.chat{color:#fff}
 .term form{display:flex;gap:8px;padding:8px;background:#ffffff0d;border-top:1px solid #ffffff1a}
 .term input{background:#0008;color:#fff;border-color:#ffffff2a;font-family:"JetBrains Mono",monospace;font-size:15px}
-.big .out{height:min(62vh,640px)}
+.big .out{height:min(62vh,640px);overscroll-behavior:contain;flex:none;min-height:0}
 .small .out{height:210px}
 .filters{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
 
@@ -136,3 +136,8 @@ td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left;font-s
 .annrow input[data-atext]{flex:1 1 260px;margin:0}
 .annrow select{width:auto;flex:0 0 auto}
 .vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+
+body.fit main{padding-bottom:14px}
+
+.callout{background:#eef6e8;border:2px solid var(--grass);border-radius:10px;padding:12px 14px}
+.notes{white-space:pre-wrap;font:13px/1.45 inherit;background:#0000000a;border-radius:8px;padding:8px 10px;margin:8px 0 0;max-height:220px;overflow:auto}

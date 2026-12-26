@@ -1,9 +1,10 @@
 {
   "name": "server-console",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "private": true,
   "description": "Runs and watches your Minecraft servers on your own Windows PC, from a browser and from Discord.",
   "license": "MIT",
+  "repository": "ksuttonpvt-cell/server-console",
   "engines": { "node": ">=22" },
   "scripts": {
     "start": "node server.js",

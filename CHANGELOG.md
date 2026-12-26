@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.4.0 — the console updates itself
+
+- **Console updates from GitHub:** Dashboard settings → Console updates. The console checks
+  GitHub every 6 hours and downloads **only the files that changed** (compared by their git
+  hash). Choose: tell me (Discord notice + **Update now** button), install automatically at a
+  set time when nobody is playing, or never.
+- Safe: every file is checked against GitHub before anything is replaced; a broken update is
+  refused; your settings, servers and backups (`data/`) are never touched; running servers are
+  stopped cleanly (players get a 1-minute warning) and started again afterwards. **Undo the
+  last console update** puts the old files back.
+- **Console tab fits the window:** no more scrolling the page; the mouse wheel scrolls the log,
+  which stays put while you read. **Jump to newest** takes you back to the bottom.
+- Crash explanations: "file in use by another process" now says a second copy of the server is
+  probably running, and how to find and stop it.
+
 ## 1.3.0 — daily summary, find servers in a folder
 
 - **Daily summary in Discord**, each morning at a time you choose: for each server, who played

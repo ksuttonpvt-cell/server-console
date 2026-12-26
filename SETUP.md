@@ -37,7 +37,7 @@ Install both Javas if you run both packs: the console picks the right one for ea
 4. When Windows Firewall asks, tick **Private networks** and click **Allow**
    (that's what lets your phone open it at home).
 
-**Updating later:** download the newer zip and run **Install Server Console.bat** again.
+**Updating later:** from 1.4.0 on, the console updates itself from GitHub (**Dashboard settings → Console updates**), downloading only the files that changed. You can also always download the newer zip and run **Install Server Console.bat** again.
 Your settings, password, servers and backups are kept.
 
 ---
@@ -137,6 +137,7 @@ a DM with the join address. Approve requests with `/whitelist requests` or on th
 | Update the modpack | Updates (CurseForge and FTB packs: preview, then **Update now**; **Roll back** if needed) |
 | Post messages in game chat on a timer | Server settings → Announcements |
 | See who did what | Dashboard settings → Activity |
+| Update the console | Dashboard settings → Console updates (or let it update itself) |
 | A recap of the day | The daily summary in Discord (Dashboard settings → Daily summary), or `/summary` |
 | Let a friend in | `/whitelist add Name` in Discord, or Players → Whitelist |
 | Approve sign-ups | `/whitelist requests` in Discord, or Players → Sign-up requests |

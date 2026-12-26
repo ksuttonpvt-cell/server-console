@@ -1,7 +1,7 @@
 // Runs every test file one after another. Usage: npm test   (or node test/run-all.js)
 'use strict';
 const { spawnSync } = require('child_process'), path = require('path');
-const files = ['integration', 'bot', 'backupcheck', 'selfrestart', 'rcon', 'updates', 'announce', 'ftb', 'whitelist', 'summary', 'scan'];
+const files = ['integration', 'bot', 'backupcheck', 'selfrestart', 'rcon', 'updates', 'announce', 'ftb', 'whitelist', 'summary', 'scan', 'selfupdate'];
 let failed = 0;
 for (const f of files) {
   process.stdout.write(`\n=== ${f} ===\n`);

@@ -8,6 +8,7 @@ const { Bot } = require('./lib/bot'), { Activity } = require('./lib/activity'), 
 const rcon = require('./lib/rcon'), { RunState, alive, looksLikeServer, killTree } = require('./lib/runstate');
 const packs = require('./lib/packs'), updater = require('./lib/updater'), ftb = require('./lib/ftb'), wl = require('./lib/whitelist');
 const { DayStats, summaryEmbed } = require('./lib/stats');
+const { SelfUpdater } = require('./lib/selfupdate');
 
 const WIN = process.platform === 'win32';
 const ROOT = __dirname;
@@ -47,6 +48,8 @@ cfg.curseforgeKey = cfg.curseforgeKey || '';
 cfg.signup = { mode: 'approve', roleId: '', ...(cfg.signup || {}) };
 // the daily summary post: on by default, at 9:00 in the morning (this PC's time)
 cfg.summary = { enabled: true, time: '09:00', lastSent: null, ...(cfg.summary || {}) };
+// updates of the console itself from GitHub: 'notify' (tell me, I click Update), 'auto' (install at the set time when nobody is playing) or 'off'
+cfg.selfUpdate = { mode: 'notify', time: '04:00', notified: null, ...(cfg.selfUpdate || {}) };
 let saveT = null;
 function save() { clearTimeout(saveT); saveT = setTimeout(() => fs.writeFile(CFG_FILE, JSON.stringify(cfg, null, 2), () => {}), 200); }
 const PORT = Number(process.env.PORT) || cfg.port || 8765;
@@ -627,6 +630,53 @@ function sysStats() {
 }
 let sysNow = null; setInterval(() => { sysNow = sysStats(); }, 5000);
 
+// ---------- updating the console itself ----------
+const RESTART_MARK = path.join(DATA, 'self-update', 'restart.json');
+const selfUp = new SelfUpdater(ROOT, process.env.MCD_GH_REPO || (require('./package.json').repository) || 'ksuttonpvt-cell/server-console');
+const selfJob = { phase: 'idle', log: [], error: null };
+const selfLog = m => { selfJob.log.push({ t: Date.now(), msg: m }); console.log('Console update: ' + m); };
+async function checkSelf(quiet = true) {
+  try {
+    const u = await selfUp.check(); selfJob.error = null;
+    if (u.available && cfg.selfUpdate.notified !== u.commit && cfg.selfUpdate.mode !== 'off') {
+      cfg.selfUpdate.notified = u.commit; save();
+      discord('update', null, `A Server Console update is ready${u.latest && u.latest !== VERSION ? `: **${VERSION} → ${u.latest}**` : ''} (${u.changed.length} file${u.changed.length === 1 ? '' : 's'} changed).\n${u.message ? `*${u.message}*\n` : ''}${cfg.selfUpdate.mode === 'auto' ? `It installs itself at ${cfg.selfUpdate.time} when nobody is playing.` : 'Install it in Dashboard settings → Console updates.'}`, 'Console update available');
+    }
+    return u;
+  } catch (e) { selfJob.error = e.message; if (!quiet) throw e; return null; }
+}
+// stop the servers cleanly, remember which were running, and restart the console into the new files
+async function restartConsole(who, undo = false) {
+  const running = [...procs.values()].filter(p => p.child);
+  const playing = running.filter(p => p.players.size);
+  const wait = +(process.env.MCD_SELFUPDATE_WAIT_MS || 60000);
+  if (playing.length) { for (const p of playing) p.write(`say The server restarts in ${Math.round(wait / 1000)} seconds for a quick update. Back in a few minutes!`); selfLog(`Players are online, so waiting ${Math.round(wait / 1000)} seconds first.`); await sleep(wait); }
+  selfLog(running.length ? `Stopping ${running.map(p => p.s.name).join(', ')}...` : 'Restarting the console...');
+  await Promise.all(running.map(p => p.stop('Restarting for a Server Console update. Back soon!')));
+  fs.writeFileSync(RESTART_MARK, JSON.stringify({ at: Date.now(), who, from: VERSION, running: running.map(p => p.s.id), undo }));
+  for (const p of procs.values()) { p.stats.everyoneLeft(); p.stats.save(); }
+  runState.markClean(); setTimeout(() => process.exit(4), 300);   // 4 = "restart me straight away" for Start Server Console.bat
+}
+async function installSelf(who) {
+  if (selfJob.phase === 'working') throw new Error('An update is already being installed.');
+  selfJob.phase = 'working'; selfJob.log = []; selfJob.error = null;
+  try {
+    const fresh = selfUp.last && Date.now() - selfUp.last.checkedAt < 10 * 60000;   // just checked: don't ask GitHub again
+    const u = fresh ? selfUp.last : await selfUp.check(); if (!u.available) { selfJob.phase = 'idle'; selfLog('Already up to date.'); return false; }
+    await selfUp.apply(u, selfLog);
+    activity.add({ who, action: 'install console update', detail: `${u.changed.length} files${u.latest ? `, ${VERSION} → ${u.latest}` : ''}` });
+    selfJob.phase = 'restarting'; await restartConsole(who); return true;
+  } catch (e) { selfJob.phase = 'failed'; selfJob.error = e.message; selfLog(e.message); throw e; }
+}
+setTimeout(() => checkSelf(), +(process.env.MCD_SELFCHECK_DELAY_MS || 120000)); setInterval(() => checkSelf(), 6 * 3600000);
+setInterval(() => {     // automatic mode: install at the set time if there's an update and nobody is playing
+  const su = cfg.selfUpdate; if (su.mode !== 'auto' || !selfUp.last || !selfUp.last.available || selfJob.phase === 'working') return;
+  const [h, m] = (su.time || '04:00').split(':').map(Number), now = new Date(), at = new Date(now); at.setHours(h, m, 0, 0);
+  const late = now - at; if (late < 0 || late > 3 * 3600000) return;
+  if ([...procs.values()].some(p => p.players.size)) return;      // try again in a minute
+  installSelf('automatic console update').catch(() => {});
+}, 60000);
+
 // ---------- daily summary ----------
 function summaryEmbeds(list = [...procs.values()]) {
   return list.slice(0, 10).map(p => {
@@ -705,7 +755,13 @@ function lastConsoleError() {
   let back = [];
   try { back = await recoverServers(); } catch (e) { noteCrash('Recovery problem', e); }
   const RESTARTS = path.join(DATA, 'restarts.json');
-  if (RESTARTED) {
+  let planned = null; try { planned = JSON.parse(fs.readFileSync(RESTART_MARK, 'utf8')); fs.unlinkSync(RESTART_MARK); } catch {}
+  if (planned && Date.now() - planned.at < 15 * 60000) {
+    back = (planned.running || []).map(id => procs.get(id)).filter(Boolean);
+    activity.add({ who: planned.who || 'Server Console', action: planned.undo ? 'console update undone' : 'console updated', detail: `${planned.from} → ${VERSION}` });
+    discord('update', null, planned.undo ? `The last Server Console update was undone (now ${VERSION}).` : `The Server Console updated itself from **${planned.from}** to **${VERSION}**.${back.length ? `\nStarting again: ${back.map(p => p.s.name).join(', ')}` : ''}`, planned.undo ? 'Console update undone' : 'Server Console updated');
+    try { fs.unlinkSync(RESTARTS); } catch {}
+  } else if (RESTARTED) {
     let times = []; try { times = JSON.parse(fs.readFileSync(RESTARTS, 'utf8')); } catch {}
     times = times.filter(t => Date.now() - t < 10 * 60000); times.push(Date.now()); fs.writeFileSync(RESTARTS, JSON.stringify(times));
     const err = lastConsoleError(), url = cfg.discord.webhook || cfg.discord.statusWebhook;
@@ -719,7 +775,7 @@ function lastConsoleError() {
   } else { try { fs.unlinkSync(RESTARTS); } catch {} }
   setTimeout(() => {
     for (const p of procs.values()) if (!p.child && (back.includes(p) || p.s.autoStart)) {
-      p.info(back.includes(p) ? 'Starting again after the console restarted.' : 'Starting automatically because the console just opened.');
+      p.info(back.includes(p) ? (planned ? 'Starting again after the console update.' : 'Starting again after the console restarted.') : 'Starting automatically because the console just opened.');
       p.start().catch(e => p.info(e.message));
     }
   }, back.length ? 5000 : 3000);
@@ -1075,7 +1131,7 @@ R('PUT', '/api/servers/(\\w+)/files', async (req, res, url, [id]) => {
 R('GET', '/api/settings', async (req, res) => {
   const nets = []; for (const [n, list] of Object.entries(os.networkInterfaces())) for (const a of list || []) if (a.family === 'IPv4' && !a.internal) nets.push({ name: n, ip: a.address, tailscale: /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(a.address) });
   json(res, 200, { version: VERSION, discord: cfg.discord, health: cfg.health, eventKeys: EVENT_KEYS, port: PORT, nets, host: os.hostname(),
-    bot: { hasToken: !!cfg.bot.token, adminRoleId: cfg.bot.adminRoleId, ...(bot ? bot.info() : { state: 'off' }) }, hasCfKey: !!cfg.curseforgeKey, signup: cfg.signup, summary: cfg.summary });
+    bot: { hasToken: !!cfg.bot.token, adminRoleId: cfg.bot.adminRoleId, ...(bot ? bot.info() : { state: 'off' }) }, hasCfKey: !!cfg.curseforgeKey, signup: cfg.signup, summary: cfg.summary, selfUpdate: { mode: cfg.selfUpdate.mode, time: cfg.selfUpdate.time } });
 });
 R('PUT', '/api/settings', async (req, res) => {
   const b = await body(req);
@@ -1092,6 +1148,11 @@ R('PUT', '/api/settings', async (req, res) => {
     const k = String(b.curseforgeKey || '').trim();
     if (k && !/^\$2[aby]\$\d\d\$[./\w]{40,}$|^[\w.\-$/]{30,}$/.test(k)) throw new Error("That doesn't look like a CurseForge API key. Copy it from console.curseforge.com → API keys.");
     if (k || b.removeCfKey) { cfg.curseforgeKey = b.removeCfKey ? '' : k; activity.add({ who: webWho(req), action: b.removeCfKey ? 'remove CurseForge key' : 'set CurseForge key' }); }
+  }
+  if (b.selfUpdate) {
+    const mode = ['notify', 'auto', 'off'].includes(b.selfUpdate.mode) ? b.selfUpdate.mode : cfg.selfUpdate.mode, time = String(b.selfUpdate.time || cfg.selfUpdate.time);
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new Error('Pick a time for automatic console updates, like 04:00.');
+    cfg.selfUpdate = { ...cfg.selfUpdate, mode, time };
   }
   if (b.summary) {
     const time = String(b.summary.time || cfg.summary.time).trim(); if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new Error('Pick a time for the daily summary, like 09:00.');
@@ -1165,6 +1226,17 @@ R('POST', '/api/signups/(\\w+)/(approve|deny)', async (req, res, url, [id, what]
   json(res, 200, { list: signups.recent(100) });
 });
 
+R('GET', '/api/console-update', async (req, res) => json(res, 200, { version: VERSION, repo: selfUp.repo, mode: cfg.selfUpdate.mode, time: cfg.selfUpdate.time, last: selfUp.last && { ...selfUp.last, all: undefined }, job: selfJob, canUndo: !!(selfUp.state.undo), updatedAt: selfUp.state.updatedAt || null }));
+R('POST', '/api/console-update/check', async (req, res) => { const u = await checkSelf(false); json(res, 200, { last: { ...u, all: undefined } }); });
+R('POST', '/api/console-update/install', async (req, res) => {
+  if (selfJob.phase === 'working' || selfJob.phase === 'restarting') throw new Error('An update is already being installed.');
+  const job = installSelf(webWho(req)); job.catch(() => {});   // the page follows along with GET /api/console-update
+  json(res, 200, { ok: true });
+});
+R('POST', '/api/console-update/undo', async (req, res) => {
+  selfUp.undo(); activity.add({ who: webWho(req), action: 'undo console update' }); json(res, 200, { ok: true });
+  selfJob.phase = 'restarting'; selfJob.log = []; restartConsole(webWho(req), true);
+});
 R('POST', '/api/summary/send', async (req, res) => { await sendSummary(webWho(req)); json(res, 200, { ok: true }); });
 R('GET', '/api/summary', async (req, res) => json(res, 200, { servers: [...procs.values()].map(p => ({ id: p.s.id, name: p.s.name, ...p.stats.snapshot() })) }));
 
