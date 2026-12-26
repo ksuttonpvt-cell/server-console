@@ -98,6 +98,15 @@ Add a bot under **Dashboard settings → Discord bot** to use slash commands in 
 | `/start`, `/stop`, `/restart` | admins | Start, stop (world saved first) or restart a server |
 | `/backup` | admins | Back up the world now |
 | `/say` | admins | Send a message to everyone in the game |
+| `/whitelist add/remove/list` | admins | Manage who can join, on every server or one |
+| `/whitelist requests` | admins | Sign-up requests, with Approve / Deny buttons |
+| `/signup` | everyone | Ask to play: give your Minecraft name |
+
+**Sign-ups:** players type `/signup TheirMinecraftName`. The name is checked with Mojang,
+then an admin approves it (Discord buttons, or the **Players** tab on the console), or
+it's let in automatically, depending on **Dashboard settings → Discord bot → Sign-ups**.
+Approved players are added to the whitelist of every server and get a DM with the join
+address. One Minecraft name per Discord member; an optional role can be required.
 
 "Admins" are people with the admin role you pick in the console, plus anyone who is an
 administrator of your Discord server. Others get a private "only server admins" reply.
@@ -158,7 +167,7 @@ No packages: `node server.js` runs it. `lib/discord.js` (webhooks and messages),
 `lib/bot.js` (Discord bot over Node's built-in WebSocket), `lib/crash.js` (crash
 explanations), `lib/health.js` (disk, Java, playit), `lib/activity.js` (activity log),
 `lib/backupcheck.js` (checks each backup), `lib/packs.js` (new versions, downloads),
-`lib/updater.js` (applying and rolling back pack updates), `lib/ftb.js` (building FTB versions), `lib/rcon.js`, `lib/runstate.js`.
+`lib/updater.js` (applying and rolling back pack updates), `lib/ftb.js` (building FTB versions), `lib/whitelist.js` (whitelist and sign-ups), `lib/rcon.js`, `lib/runstate.js`.
 
 Tests run the console against a pretend Minecraft server (`test/fakemc.js`) and a pretend
 Discord (`test/mockdiscord.js`), no real Discord or Minecraft needed:
@@ -170,3 +179,4 @@ Discord (`test/mockdiscord.js`), no real Discord or Minecraft needed:
 - `node test/updates.js` — version checks, update preview, applying, a failed update, rollback
 - `node test/announce.js` — scheduled announcements
 - `node test/ftb.js` — building FTB pack versions from FTB's file list, the FTB update and rollback
+- `node test/whitelist.js` — /whitelist, /signup with approve buttons and DMs, sign-up modes

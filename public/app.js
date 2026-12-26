@@ -231,10 +231,35 @@ function tabPlayers(m) {
   <div class="stack"><div class="card"><h3>Manage a player</h3><label>Minecraft username<input id="pname" autocomplete="off" placeholder="Username"></label>
     <div class="row" style="margin-top:10px">${PACT.map((a, i) => `<button class="sm ${a[2] || ''}" data-pa="${i}">${a[0]}</button>`).join('')}</div>
     <p class="mute" style="font-size:13px;margin-top:8px">Whitelist changes only matter if the whitelist is turned on in Server settings.</p></div>
-    <div class="card"><h3>Lists</h3><div class="row"><button class="sm" data-cmd="whitelist list">Show whitelist</button><button class="sm" data-cmd="banlist">Show bans</button><button class="sm" data-cmd="whitelist on">Whitelist on</button><button class="sm" data-cmd="whitelist off">Whitelist off</button></div><p class="mute" style="font-size:13px;margin-top:8px">Results show in the Console tab.</p></div></div></div>`;
+    <div class="card"><h3>Lists</h3><div class="row"><button class="sm" data-cmd="banlist">Show bans</button><button class="sm" data-cmd="whitelist on">Whitelist on</button><button class="sm" data-cmd="whitelist off">Whitelist off</button></div><p class="mute" style="font-size:13px;margin-top:8px">Results show in the Console tab.</p></div></div></div>
+  <div class="two" style="margin-top:18px"><div class="card"><div class="head2"><h2>Sign-up requests</h2><span class="mute" id="sucount"></span></div><div id="sumode" class="mute" style="font-size:14px"></div><div class="list" id="sulist"><p class="empty">Loading…</p></div></div>
+    <div class="card"><div class="head2"><h2>Whitelist</h2><span id="wlstate"></span></div>
+      <form class="row" id="wladd"><input id="wlname" placeholder="Minecraft name" autocomplete="off" style="flex:1 1 180px"><button class="sm go">Add</button></form>
+      <div class="list" id="wllist" style="margin-top:8px"><p class="empty">Loading…</p></div></div></div>`;
+  loadSignups(); loadWhitelist();
+  $('#wladd').onsubmit = tryIt(async e => { e.preventDefault(); const n = $('#wlname').value.trim(); if (!n) return; const r = await api('POST', `/api/servers/${S.cur}/whitelist`, { name: n }); $('#wlname').value = ''; toast(r.result === 'already' ? `${r.name} is already on the whitelist` : `Added ${r.name}`); drawWl(r); });
   $$('[data-pa]').forEach(b => b.onclick = () => { const n = $('#pname').value.trim(); if (!/^\w{2,16}$/.test(n)) return toast('Type a valid username first.', true); playerAct(PACT[b.dataset.pa], n); });
   $$('[data-cmd]').forEach(b => b.onclick = () => send(b.dataset.cmd));
   renderOnline();
+}
+const loadWhitelist = tryIt(async () => drawWl(await api('GET', `/api/servers/${S.cur}/whitelist`)));
+function drawWl(w) {
+  const o = $('#wllist'); if (!o) return;
+  $('#wlstate').innerHTML = w.enabled ? '<span class="ok" style="font-size:14px;font-weight:700">On</span>' : '<span class="warnc" style="font-size:14px;font-weight:700">Off: anyone can join</span>';
+  const l = [...w.list].sort((a, b) => a.name.localeCompare(b.name));
+  o.innerHTML = l.length ? l.map(e => `<div><span class="face" style="background:${hue(e.name)}">${esc(e.name[0].toUpperCase())}</span><b class="grow">${esc(e.name)}</b><button class="sm ghost" data-wlrm="${esc(e.name)}">Remove</button></div>`).join('') : '<p class="empty">Nobody on the whitelist yet.</p>';
+  $$('[data-wlrm]').forEach(b => b.onclick = tryIt(async () => { if (!await confirmDlg(`Remove ${b.dataset.wlrm}?`, `${b.dataset.wlrm} won't be able to join this server while the whitelist is on.`, 'Remove', 'stop')) return; drawWl({ ...w, ...(await api('DELETE', `/api/servers/${S.cur}/whitelist?name=${encodeURIComponent(b.dataset.wlrm)}`)) }); toast('Removed'); }));
+}
+const loadSignups = tryIt(async () => drawSignups(await api('GET', '/api/signups')));
+function drawSignups(j) {
+  const o = $('#sulist'); if (!o) return;
+  const pend = j.list.filter(x => x.status === 'pending'), done = j.list.filter(x => x.status !== 'pending').slice(0, 15);
+  $('#sucount').textContent = pend.length ? `${pend.length} waiting` : '';
+  $('#sumode').innerHTML = j.mode === 'off' ? 'Sign-ups are <b>off</b>. Turn them on in Dashboard settings → Discord bot.' : `Players type <code>/signup their-minecraft-name</code> in Discord. ${j.mode === 'auto' ? 'They get in <b>automatically</b>.' : 'You approve each one here or with <code>/whitelist requests</code>.'}${j.botOnline ? '' : ' <span class="warnc">The Discord bot is not online.</span>'}`;
+  const row = (x, act) => `<div><span class="face" style="background:${hue(x.mcName)}">${esc(x.mcName[0].toUpperCase())}</span><span class="grow"><b>${esc(x.mcName)}</b><div class="mute" style="font-size:13px">Discord: ${esc(x.discordName)} · ${esc(fmtDate(x.at))}${x.decidedBy ? ` · ${esc(x.status)} by ${esc(x.decidedBy)}` : ''}</div></span>${act}</div>`;
+  o.innerHTML = (pend.length ? pend.map(x => row(x, `<button class="sm go" data-su="approve:${esc(x.id)}">Approve</button><button class="sm ghost" data-su="deny:${esc(x.id)}">Deny</button>`)).join('') : '<p class="empty">No requests waiting.</p>')
+    + (done.length ? `<h3 style="margin-top:14px">Recent</h3>${done.map(x => row(x, `<span class="${x.status === 'approved' ? 'ok' : 'badc'}" style="font-size:13px;font-weight:700">${esc(x.status)}</span>`)).join('')}` : '');
+  $$('[data-su]').forEach(b => b.onclick = tryIt(async () => { const [what, id] = b.dataset.su.split(':'); b.disabled = true; drawSignups({ ...j, list: (await api('POST', `/api/signups/${id}/${what}`)).list }); toast(what === 'approve' ? 'Approved. They were added to the whitelist and sent a DM.' : 'Denied'); loadWhitelist(); }));
 }
 const PACT = [['Make admin (op)', 'op %'], ['Remove admin', 'deop %'], ['Add to whitelist', 'whitelist add %'], ['Remove from whitelist', 'whitelist remove %'], ['Kick', 'kick %', 'yel', true], ['Ban', 'ban %', 'stop', true], ['Unban', 'pardon %']];
 const playerAct = tryIt(async (a, n) => {
@@ -477,7 +502,7 @@ async function tabSettings(m) {
 }
 
 // ---------------- global settings ----------------
-const EVENTS = [['start', 'Server came online'], ['stop', 'Server stopped'], ['crash', 'Server crashed (with the reason)'], ['join', 'Player joined'], ['leave', 'Player left'], ['backup', 'Backup finished'], ['daily', 'Daily restart started'], ['lag', 'Server is lagging'], ['disk', 'Disk space is low'], ['update', 'New pack version / update done']];
+const EVENTS = [['start', 'Server came online'], ['stop', 'Server stopped'], ['crash', 'Server crashed (with the reason)'], ['join', 'Player joined'], ['leave', 'Player left'], ['backup', 'Backup finished'], ['daily', 'Daily restart started'], ['lag', 'Server is lagging'], ['disk', 'Disk space is low'], ['update', 'New pack version / update done'], ['signup', 'Sign-up requests']];
 async function renderGlobal() {
   if (S.es) { S.es.close(); S.es = null; }
   const j = await api('GET', '/api/settings'), ts = j.nets.find(n => n.tailscale), lan = j.nets.filter(n => !n.tailscale);
@@ -503,12 +528,14 @@ async function renderGlobal() {
     <label>CurseForge API key<input id="cfk" type="password" autocomplete="off" placeholder="${j.hasCfKey ? 'Saved. Paste a new one only to replace it.' : 'Paste your key'}"><span class="hint">Get one at <a href="https://console.curseforge.com" target="_blank" rel="noopener">console.curseforge.com</a> → sign in → API keys. Kept on this PC only.</span></label>
     <div class="row"><button class="go">Save key</button>${j.hasCfKey ? '<button type="button" class="ghost" id="cfrm">Remove key</button>' : ''}</div></form>
   <form class="card stack" id="botf"><h2>Discord bot (commands)</h2>
-    <p class="mute">Adds <code>/status</code>, <code>/players</code>, <code>/start</code>, <code>/stop</code>, <code>/restart</code>, <code>/backup</code> and <code>/say</code> to your Discord server. Status and players work for everyone; the rest only for admins.</p>
+    <p class="mute">Adds <code>/status</code>, <code>/players</code>, <code>/updates</code> and <code>/signup</code> for everyone, and <code>/start</code>, <code>/stop</code>, <code>/restart</code>, <code>/backup</code>, <code>/say</code> and <code>/whitelist</code> for admins.</p>
     <p><b>${{ online: '🟢 Online', connecting: '🟡 Connecting…', error: '🔴 Needs attention', off: '⚪ Off' }[j.bot.state] || j.bot.state}</b>${j.bot.user ? ` as <b>${esc(j.bot.user)}</b>` : ''}${j.bot.state === 'online' ? ` · in ${j.bot.guilds} Discord server${j.bot.guilds === 1 ? '' : 's'}` : ''}</p>
     ${j.bot.error ? `<p class="${j.bot.state === 'error' ? 'badc' : 'warnc'}">${esc(j.bot.error)}</p>` : ''}
     ${j.bot.invite ? `<p><a class="btn sm go" href="${esc(j.bot.invite)}" target="_blank" rel="noopener">Add the bot to your Discord server</a></p>` : ''}
     <label>Bot token<input id="btok" type="password" autocomplete="off" placeholder="${j.bot.hasToken ? 'Saved. Paste a new one only to replace it.' : 'Paste the token from the Developer Portal'}"><span class="hint">Kept on this PC only. Treat it like a password.</span></label>
     <label>Admin role ID<input id="brole" value="${esc(j.bot.adminRoleId || '')}" placeholder="e.g. 112233445566778899" inputmode="numeric"><span class="hint">People with this role can use the control commands. Discord server admins always can.</span></label>
+    <label>Sign-ups (<code>/signup</code>)<select id="sumodeset">${[['approve', 'On: an admin approves each request'], ['auto', 'On: let anyone in automatically'], ['off', 'Off']].map(([k, n]) => `<option value="${k}" ${(j.signup || {}).mode === k ? 'selected' : ''}>${n}</option>`).join('')}</select><span class="hint">Players type /signup with their Minecraft name; once approved they're added to the whitelist of every server here and get a DM with the join address.</span></label>
+    <label>Only people with this role can sign up (optional)<input id="surole" value="${esc((j.signup || {}).roleId || '')}" placeholder="Role ID, or leave blank for everyone" inputmode="numeric"></label>
     <div class="row"><button class="go">Save bot settings</button>${j.bot.hasToken ? '<button type="button" class="ghost" id="brm">Remove bot</button>' : ''}</div>
     <details><summary style="cursor:pointer;font-weight:600;min-height:32px">How to set up the bot (about 5 minutes)</summary><ol style="margin:8px 0 0;padding-left:20px;line-height:1.7">
       <li>Go to <a href="https://discord.com/developers/applications" target="_blank" rel="noopener">discord.com/developers/applications</a> and click <b>New Application</b>. Name it, e.g. "Server Console".</li>
@@ -527,7 +554,7 @@ async function renderGlobal() {
   $('#wtest').onclick = tryIt(async () => { const w = $('#wh').value || $('#swh').value; if (!w) throw new Error('Paste a webhook URL first.'); await api('POST', '/api/discord-test', { webhook: w }); toast('Test message sent. Check your Discord channel.'); });
   $('#cff').onsubmit = tryIt(async e => { e.preventDefault(); if (!$('#cfk').value.trim()) throw new Error('Paste the key first.'); await api('PUT', '/api/settings', { curseforgeKey: $('#cfk').value }); toast('CurseForge key saved'); renderGlobal(); });
   $('#cfrm') && ($('#cfrm').onclick = tryIt(async () => { await api('PUT', '/api/settings', { removeCfKey: true }); toast('Key removed'); renderGlobal(); }));
-  $('#botf').onsubmit = tryIt(async e => { e.preventDefault(); await api('PUT', '/api/settings', { bot: { token: $('#btok').value, adminRoleId: $('#brole').value } }); toast('Bot settings saved'); setTimeout(() => $('#botf') && renderGlobal(), 3000); });
+  $('#botf').onsubmit = tryIt(async e => { e.preventDefault(); await api('PUT', '/api/settings', { bot: { token: $('#btok').value, adminRoleId: $('#brole').value }, signup: { mode: $('#sumodeset').value, roleId: $('#surole').value } }); toast('Bot settings saved'); setTimeout(() => $('#botf') && renderGlobal(), 3000); });
   $('#brm') && ($('#brm').onclick = tryIt(async () => { if (!await confirmDlg('Remove the Discord bot?', 'The bot goes offline and its token is deleted from this PC. You can add it again later.', 'Remove bot', 'stop')) return; await api('PUT', '/api/settings', { bot: { remove: true } }); toast('Bot removed'); renderGlobal(); }));
   const loadAct = tryIt(async () => { const a = await api('GET', '/api/activity'), o = $('#actl'); if (!o) return;
     o.innerHTML = a.items.length ? a.items.slice(0, 100).map(x => `<div><span class="mute" style="font-size:13px;min-width:120px">${esc(fmtDate(x.t))}</span><span class="grow"><b>${esc(x.action)}</b>${x.server ? ' · ' + esc(x.server) : ''}${x.detail ? ` <span class="mute">(${esc(x.detail)})</span>` : ''}</span><span class="mute" style="font-size:13px">${esc(x.who)}</span></div>`).join('') : '<p class="empty">Nothing yet.</p>'; });

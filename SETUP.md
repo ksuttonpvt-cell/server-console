@@ -105,8 +105,13 @@ Webhook → Copy Webhook URL**. Then in the console, **Dashboard settings → Di
 3. Admin role: turn on Discord **Developer Mode** (User Settings → Advanced), right-click your
    admin role → **Copy Role ID**, paste it in, **Save**.
 
-Everyone can use `/status`, `/players` and `/updates`; admins also `/start`, `/stop`,
-`/restart`, `/backup` and `/say`.
+Everyone can use `/status`, `/players`, `/updates` and `/signup`; admins also `/start`,
+`/stop`, `/restart`, `/backup`, `/say` and `/whitelist`.
+
+**Sign-ups:** choose how they work under **Dashboard settings → Discord bot → Sign-ups**:
+an admin approves each request (recommended), let anyone in automatically, or off. Players
+type `/signup TheirMinecraftName`; approved players are whitelisted on every server and get
+a DM with the join address. Approve requests with `/whitelist requests` or on the Players tab.
 
 ---
 
@@ -130,6 +135,8 @@ Everyone can use `/status`, `/players` and `/updates`; admins also `/start`, `/s
 | Update the modpack | Updates (CurseForge and FTB packs: preview, then **Update now**; **Roll back** if needed) |
 | Post messages in game chat on a timer | Server settings → Announcements |
 | See who did what | Dashboard settings → Activity |
+| Let a friend in | `/whitelist add Name` in Discord, or Players → Whitelist |
+| Approve sign-ups | `/whitelist requests` in Discord, or Players → Sign-up requests |
 
 ---
 

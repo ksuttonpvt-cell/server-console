@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.2.0 — whitelist and sign-ups from Discord
+
+- **`/whitelist add / remove / list`** for admins: names are checked with Mojang (typos are
+  caught, capitalisation fixed), on every server or one, whether the server is running or not.
+- **Sign-ups:** players type **`/signup TheirMinecraftName`**. An admin approves or denies with
+  buttons (`/whitelist requests` in Discord, or the console's Players tab), or sign-ups let
+  people in automatically, or are off. Approved players are whitelisted on every server and
+  get a DM with the join address. One Minecraft name per Discord member; an optional role
+  can be required; denied players can ask again after a day.
+- **Players tab:** the whitelist with add/remove, and sign-up requests with Approve/Deny.
+- Discord alert for new sign-up requests; everything goes in the activity log.
+
 ## 1.1.0 — FTB pack updates
 
 - **FTB packs update from the console** (FTB Evolution 2): **Download and prepare** builds the

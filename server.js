@@ -6,7 +6,7 @@ const { spawn, execFile } = require('child_process');
 const D = require('./lib/discord'), crash = require('./lib/crash'), health = require('./lib/health');
 const { Bot } = require('./lib/bot'), { Activity } = require('./lib/activity'), bcheck = require('./lib/backupcheck');
 const rcon = require('./lib/rcon'), { RunState, alive, looksLikeServer, killTree } = require('./lib/runstate');
-const packs = require('./lib/packs'), updater = require('./lib/updater'), ftb = require('./lib/ftb');
+const packs = require('./lib/packs'), updater = require('./lib/updater'), ftb = require('./lib/ftb'), wl = require('./lib/whitelist');
 
 const WIN = process.platform === 'win32';
 const ROOT = __dirname;
@@ -35,13 +35,15 @@ const runState = new RunState(path.join(DATA, 'run-state.json'));
 let cfg = { port: 8765, servers: [], discord: { webhook: '', events: { start: true, stop: true, crash: true, join: false, leave: false, backup: false } }, sessions: {} };
 try { cfg = Object.assign(cfg, JSON.parse(fs.readFileSync(CFG_FILE, 'utf8'))); } catch {}
 // settings added over time: fill in defaults without touching what's already set
-const EVENT_KEYS = ['start', 'stop', 'crash', 'join', 'leave', 'backup', 'daily', 'lag', 'disk', 'update'];
-const EVENT_DEFAULTS = { start: true, stop: true, crash: true, join: true, leave: true, backup: true, daily: true, lag: true, disk: true, update: true };
+const EVENT_KEYS = ['start', 'stop', 'crash', 'join', 'leave', 'backup', 'daily', 'lag', 'disk', 'update', 'signup'];
+const EVENT_DEFAULTS = { start: true, stop: true, crash: true, join: true, leave: true, backup: true, daily: true, lag: true, disk: true, update: true, signup: true };
 cfg.discord = { webhook: '', statusWebhook: '', address: '', liveStatus: true, ...(cfg.discord || {}) };
 cfg.discord.events = { ...EVENT_DEFAULTS, ...(cfg.discord.events || {}) };
 cfg.health = { minFreeGB: 20, ...(cfg.health || {}) };
 cfg.bot = { token: '', adminRoleId: '', ...(cfg.bot || {}) };
 cfg.curseforgeKey = cfg.curseforgeKey || '';
+// Discord sign-ups: 'approve' (an admin approves each request), 'auto' (let anyone in) or 'off'
+cfg.signup = { mode: 'approve', roleId: '', ...(cfg.signup || {}) };
 let saveT = null;
 function save() { clearTimeout(saveT); saveT = setTimeout(() => fs.writeFile(CFG_FILE, JSON.stringify(cfg, null, 2), () => {}), 200); }
 const PORT = Number(process.env.PORT) || cfg.port || 8765;
@@ -147,7 +149,7 @@ function writeRam(dir, gb) {
 }
 
 // ---------- Discord ----------
-const ALERT_TITLE = { start: 'Server is UP', stop: 'Server stopped', crash: 'Server crashed', join: 'joined', leave: 'left', backup: 'Backup saved', daily: 'Daily restart', lag: 'Server is lagging', disk: 'Disk space is low', update: 'Pack update' };
+const ALERT_TITLE = { start: 'Server is UP', stop: 'Server stopped', crash: 'Server crashed', join: 'joined', leave: 'left', backup: 'Backup saved', daily: 'Daily restart', lag: 'Server is lagging', disk: 'Disk space is low', update: 'Pack update', signup: 'Sign-up' };
 // Posts an alert to the alerts webhook (or the status one if that's all there is).
 function discord(kind, server, text, title) {
   const d = cfg.discord, url = d.webhook || d.statusWebhook; if (!url || (kind !== 'backupbad' && !d.events?.[kind])) return;
@@ -691,7 +693,48 @@ function lastConsoleError() {
 const srv = id => { const p = procs.get(id); if (!p) throw Object.assign(new Error('Server not found'), { code: 404 }); return p; };
 
 // ---------- Discord bot ----------
-const CONTROL = new Set(['start', 'stop', 'restart', 'backup', 'say']);
+// ---------- whitelist and sign-ups ----------
+const signups = new wl.Signups(path.join(DATA, 'signups.json'));
+const runCmd = p => p.state === 'running' ? (c => p.command(c)) : null;
+// Adds (or removes) a player on several servers: "Added to ATM10. Already on Evo2."
+function whitelistOn(targets, prof, how = 'add') {
+  return targets.map(p => {
+    const r = how === 'add' ? wl.add(p.dir, prof, runCmd(p)) : wl.remove(p.dir, prof.name, runCmd(p));
+    return { server: p.s.name, result: r, off: !wl.enabled(readProps(p.dir)) };
+  });
+}
+const WL_WORDS = { added: 'added to', already: 'already on', removed: 'removed from', 'not-listed': 'not on' };
+function describeWl(name, results) {
+  const lines = results.map(r => `**${name}** ${WL_WORDS[r.result]} the whitelist of **${r.server}**${r.off ? ' (the whitelist is turned off there, so anyone can join anyway)' : ''}.`);
+  return lines.join('\n');
+}
+function joinAddress() { return cfg.discord.address || (cfg.servers.find(s => s.address) || {}).address || ''; }
+async function approveSignup(id, by) {
+  const e = signups.decide(id, 'approved', by), results = whitelistOn([...procs.values()], { name: e.mcName, uuid: e.uuid }, 'add');
+  activity.add({ who: by, action: 'approve sign-up', detail: `${e.mcName} (Discord: ${e.discordName})` });
+  const addr = joinAddress();
+  if (bot) bot.dm(e.discordId, { content: `✅ You're approved! **${e.mcName}** can now join${addr ? ` at \`${addr}\`` : ''}.${procs.size > 1 ? `\nServers: ${[...procs.values()].map(p => p.s.name).join(', ')}.` : ''}\nMake sure your modpack version matches the server's (\`/status\` shows it). Have fun!` });
+  discord('signup', null, `**${e.mcName}** (Discord: ${e.discordName}) was approved by ${by}.`, 'Sign-up approved');
+  return { entry: e, results };
+}
+function denySignup(id, by) {
+  const e = signups.decide(id, 'denied', by);
+  activity.add({ who: by, action: 'deny sign-up', detail: `${e.mcName} (Discord: ${e.discordName})` });
+  if (bot) bot.dm(e.discordId, { content: `Your request to play as **${e.mcName}** wasn't approved. Talk to a server admin if you think that's a mistake.` });
+  return e;
+}
+// the "requests" message: one line and two buttons per waiting request (Discord allows 5 rows)
+function requestsMessage(note = '') {
+  const list = signups.pending();
+  const lines = list.length ? list.slice(0, 5).map(e => `• **${e.mcName}** (Discord: ${e.discordName}), asked <t:${Math.floor(e.at / 1000)}:R>`) : ['No sign-up requests are waiting.'];
+  if (list.length > 5) lines.push(`…and ${list.length - 5} more on the console's Players tab.`);
+  return { content: [note, ...lines].filter(Boolean).join('\n'), flags: 64,
+    components: list.slice(0, 5).map(e => ({ type: 1, components: [
+      { type: 2, style: 3, label: `Approve ${e.mcName}`.slice(0, 80), custom_id: `su:a:${e.id}` },
+      { type: 2, style: 4, label: 'Deny', custom_id: `su:d:${e.id}` }] })) };
+}
+
+const CONTROL = new Set(['start', 'stop', 'restart', 'backup', 'say', 'whitelist']);
 function canControl(member) {
   if (!member) return false;
   try { if (BigInt(member.permissions || 0) & 8n) return true; } catch {}   // Discord server administrators
@@ -715,16 +758,53 @@ const botHandler = {
       { name: 'restart', description: 'Restart a server (admins only)', options: [srv(true)] },
       { name: 'backup', description: 'Back up the world now (admins only)', options: [srv(true)] },
       { name: 'updates', description: 'Is there a new version of the modpack?', options: [srv(false)] },
+      { name: 'whitelist', description: 'Manage who can join (admins only)', options: [
+        { type: 1, name: 'add', description: 'Let a player join', options: [{ type: 3, name: 'player', description: 'Their Minecraft name', required: true, max_length: 16 }, { ...srv(false), description: 'Which server (all if left out)' }] },
+        { type: 1, name: 'remove', description: 'Take a player off the whitelist', options: [{ type: 3, name: 'player', description: 'Their Minecraft name', required: true, max_length: 16 }, { ...srv(false), description: 'Which server (all if left out)' }] },
+        { type: 1, name: 'list', description: 'Who is on the whitelist', options: [srv(false)] },
+        { type: 1, name: 'requests', description: 'Sign-up requests waiting for approval' }] },
+      ...(cfg.signup.mode !== 'off' ? [{ name: 'signup', description: 'Ask to play on the Minecraft server', options: [{ type: 3, name: 'minecraft_name', description: 'Your Minecraft name (Java Edition)', required: true, max_length: 16 }] }] : []),
       { name: 'say', description: 'Send a message to everyone in the game (admins only)', options: [{ type: 3, name: 'message', description: 'What to say', required: true, max_length: 200 }, srv(true)] },
     ].map(c => ({ ...c, type: 1 }));
   },
   plan(name, opts, member) {
     if (CONTROL.has(name) && !canControl(member)) return { deny: `Only server admins can use \`/${name}\`.${cfg.bot.adminRoleId ? ' Ask someone with the admin role.' : ''}` };
-    return { ephemeral: false };
+    if (name === 'signup') {
+      if (cfg.signup.mode === 'off') return { deny: 'Sign-ups are turned off. Ask a server admin to add you.' };
+      if (!member) return { deny: 'Use `/signup` in the Discord server, not in a DM.' };
+      if (cfg.signup.roleId && !(member.roles || []).includes(cfg.signup.roleId) && !canControl(member)) return { deny: "You need a certain role in this Discord server before you can sign up. Ask an admin." };
+      return { ephemeral: true };
+    }
+    return { ephemeral: name === 'whitelist' };
+  },
+  async button(id, member, who) {
+    const m = /^su:([ad]):(\w+)$/.exec(id || ''); if (!m) return null;
+    if (!canControl(member)) return { reply: { content: 'Only server admins can approve sign-ups.', flags: 64 } };
+    const by = `Discord (${who.name})`;
+    if (m[1] === 'a') { const { entry, results } = await approveSignup(m[2], by); return { update: requestsMessage(`✅ Approved **${entry.mcName}**. ${describeWl(entry.mcName, results)}`) }; }
+    const e = denySignup(m[2], by); return { update: requestsMessage(`❌ Denied **${e.mcName}**.`) };
   },
   async run(name, opts, who) {
     const via = `Discord (${who.name})`;
     if (name === 'updates') return botHandler.updates(opts);
+    if (name === 'whitelist') {
+      if (opts.sub === 'requests') return requestsMessage();
+      const targets = opts.server ? pickServers(opts) : [...procs.values()]; if (!targets.length) throw new Error('No servers are set up in the console yet.');
+      if (opts.sub === 'list') return { content: targets.map(p => { const l = wl.read(p.dir).map(e => e.name).sort((a, b) => a.localeCompare(b)); return `**${p.s.name}** (${wl.enabled(readProps(p.dir)) ? 'whitelist on' : 'whitelist off: anyone can join'}): ${l.length ? l.slice(0, 60).join(', ') + (l.length > 60 ? ` …and ${l.length - 60} more` : '') : 'nobody yet'}`; }).join('\n') };
+      let prof = opts.sub === 'add' ? await wl.profile(opts.player) : { name: String(opts.player || '').trim() };
+      if (!prof) return { content: `There's no Minecraft account called **${opts.player}**. Check the spelling (Java Edition names only).` };
+      const results = whitelistOn(targets, prof, opts.sub); logAct(via, `whitelist ${opts.sub}`, null, prof.name);
+      return { content: describeWl(prof.name, results) };
+    }
+    if (name === 'signup') {
+      const prof = await wl.profile(opts.minecraft_name);
+      if (!prof) return { content: `There's no Minecraft account called **${opts.minecraft_name}**. Check the spelling (Java Edition names only).` };
+      const e = signups.request({ discordId: who.id, discordName: who.name, name: prof.name, uuid: prof.uuid });
+      activity.add({ who: via, action: 'sign-up request', detail: prof.name });
+      if (cfg.signup.mode === 'auto') { await approveSignup(e.id, 'automatic sign-up'); const a = joinAddress(); return { content: `✅ You're in! **${prof.name}** can join now${a ? ` at \`${a}\`` : ''}. Make sure your modpack version matches the server's.` }; }
+      discord('signup', null, `**${who.name}** wants to play as **${prof.name}**.\nApprove or deny with \`/whitelist requests\` in Discord, or on the console's Players tab.`, 'New sign-up request');
+      return { content: `📝 Request sent for **${prof.name}**. An admin will look at it soon, and you'll get a DM from me when you're approved.` };
+    }
     if (name === 'status') return { embeds: pickServers(opts).slice(0, 10).map(p => D.statusEmbed(p.discordInfo())) };
     if (name === 'players') return { content: pickServers(opts).map(p => p.state !== 'running' ? `**${p.s.name}:** offline` : `**${p.s.name}:** ${p.players.size} online${p.players.size ? ' - ' + [...p.players].join(', ') : ''}`).join('\n') };
     const [p] = pickServers(opts, true), n = p.s.name;
@@ -928,7 +1008,7 @@ R('PUT', '/api/servers/(\\w+)/files', async (req, res, url, [id]) => {
 R('GET', '/api/settings', async (req, res) => {
   const nets = []; for (const [n, list] of Object.entries(os.networkInterfaces())) for (const a of list || []) if (a.family === 'IPv4' && !a.internal) nets.push({ name: n, ip: a.address, tailscale: /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(a.address) });
   json(res, 200, { version: VERSION, discord: cfg.discord, health: cfg.health, eventKeys: EVENT_KEYS, port: PORT, nets, host: os.hostname(),
-    bot: { hasToken: !!cfg.bot.token, adminRoleId: cfg.bot.adminRoleId, ...(bot ? bot.info() : { state: 'off' }) }, hasCfKey: !!cfg.curseforgeKey });
+    bot: { hasToken: !!cfg.bot.token, adminRoleId: cfg.bot.adminRoleId, ...(bot ? bot.info() : { state: 'off' }) }, hasCfKey: !!cfg.curseforgeKey, signup: cfg.signup });
 });
 R('PUT', '/api/settings', async (req, res) => {
   const b = await body(req);
@@ -945,6 +1025,12 @@ R('PUT', '/api/settings', async (req, res) => {
     const k = String(b.curseforgeKey || '').trim();
     if (k && !/^\$2[aby]\$\d\d\$[./\w]{40,}$|^[\w.\-$/]{30,}$/.test(k)) throw new Error("That doesn't look like a CurseForge API key. Copy it from console.curseforge.com → API keys.");
     if (k || b.removeCfKey) { cfg.curseforgeKey = b.removeCfKey ? '' : k; activity.add({ who: webWho(req), action: b.removeCfKey ? 'remove CurseForge key' : 'set CurseForge key' }); }
+  }
+  if (b.signup) {
+    const mode = ['approve', 'auto', 'off'].includes(b.signup.mode) ? b.signup.mode : cfg.signup.mode, role = String(b.signup.roleId ?? '').trim();
+    if (role && !/^\d{15,25}$/.test(role)) throw new Error('The sign-up role ID should be a long number. In Discord: right-click the role → Copy Role ID.');
+    const changed = mode !== cfg.signup.mode; cfg.signup = { mode, roleId: role };
+    if (changed) refreshBot(); activity.add({ who: webWho(req), action: `sign-ups: ${mode}` });
   }
   if (b.bot) {
     const token = typeof b.bot.token === 'string' ? b.bot.token.trim() : '';
@@ -990,6 +1076,23 @@ R('POST', '/api/servers/(\\w+)/updates/cancel', async (req, res, url, [id]) => {
   fs.rmSync(path.join(p.dir, '.console-update', p.upd.plan.id), { recursive: true, force: true }); p.upd = { phase: 'idle', log: [], plan: null, error: null }; json(res, 200, updView(p));
 });
 R('POST', '/api/servers/(\\w+)/updates/rollback', async (req, res, url, [id]) => { const p = srv(id), b = await body(req); p.rollbackUpdate({ id: b.id || null, restoreWorld: b.restoreWorld !== false, who: webWho(req) }).catch(() => {}); json(res, 200, { ok: true }); });
+
+// ---------- whitelist and sign-ups ----------
+R('GET', '/api/servers/(\\w+)/whitelist', async (req, res, url, [id]) => { const p = srv(id); json(res, 200, { enabled: wl.enabled(readProps(p.dir)), list: wl.read(p.dir) }); });
+R('POST', '/api/servers/(\\w+)/whitelist', async (req, res, url, [id]) => {
+  const p = srv(id), { name } = await body(req), prof = await wl.profile(name);
+  if (!prof) throw new Error(`There's no Minecraft account called ${name}. Check the spelling.`);
+  const [r] = whitelistOn([p], prof, 'add'); logAct(webWho(req), 'whitelist add', p.s, prof.name); json(res, 200, { result: r.result, name: prof.name, enabled: wl.enabled(readProps(p.dir)), list: wl.read(p.dir) });
+});
+R('DELETE', '/api/servers/(\\w+)/whitelist', async (req, res, url, [id]) => {
+  const p = srv(id), name = url.searchParams.get('name') || ''; const [r] = whitelistOn([p], { name }, 'remove');
+  logAct(webWho(req), 'whitelist remove', p.s, name); json(res, 200, { result: r.result, list: wl.read(p.dir) });
+});
+R('GET', '/api/signups', async (req, res) => json(res, 200, { mode: cfg.signup.mode, roleId: cfg.signup.roleId, botOnline: !!(bot && bot.state === 'online'), list: signups.recent(100) }));
+R('POST', '/api/signups/(\\w+)/(approve|deny)', async (req, res, url, [id, what]) => {
+  if (what === 'approve') await approveSignup(id, webWho(req)); else denySignup(id, webWho(req));
+  json(res, 200, { list: signups.recent(100) });
+});
 
 R('GET', '/api/activity', async (req, res) => json(res, 200, { items: activity.recent(300) }));
 R('POST', '/api/discord-test', async (req, res) => { const { webhook } = await body(req); await D.post(webhook || cfg.discord.webhook || cfg.discord.statusWebhook, { username: 'Server Console', embeds: [D.alertEmbed('info', 'Test message', 'Your Server Console can post to this channel.')] }); json(res, 200, { ok: true }); });

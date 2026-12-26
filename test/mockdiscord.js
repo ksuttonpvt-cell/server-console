@@ -29,6 +29,7 @@ function start({ appId = '999', guildId = '777', token = 'test-token' } = {}) {
     let t = ''; req.on('data', d => t += d); req.on('end', () => {
       const entry = { method: req.method, url: req.url, auth: req.headers.authorization, body: t ? JSON.parse(t) : null }; log.push(entry);
       res.writeHead(entry.method === 'POST' && /\/callback$/.test(req.url) ? 204 : 200, { 'content-type': 'application/json' });
+      if (/\/users\/@me\/channels$/.test(req.url)) return res.end(JSON.stringify({ id: 'dm-' + (entry.body && entry.body.recipient_id) }));   // opening a DM
       res.end(/\/callback$/.test(req.url) ? '' : JSON.stringify(entry.body || {}));
     });
   });
@@ -58,9 +59,23 @@ function start({ appId = '999', guildId = '777', token = 'test-token' } = {}) {
     for (const s of sockets) s.write(frame(JSON.stringify({ op: 0, t: 'INTERACTION_CREATE', s: ++seq, d })));
     return tok;
   }
+  // "/name sub option:value", e.g. /whitelist add player:Steve
+  function subcommand(name, sub, options = {}, member) {
+    const id = String(iid++), tok = 'itok' + id, m = member || { user: { id: '42', username: 'Steve' }, roles: [], permissions: '0' };
+    const d = { id, token: tok, type: 2, guild_id: guildId, member: m, data: { name, options: [{ type: 1, name: sub, options: Object.entries(options).map(([n, v]) => ({ name: n, type: 3, value: v })) }] } };
+    for (const s of sockets) s.write(frame(JSON.stringify({ op: 0, t: 'INTERACTION_CREATE', s: ++seq, d })));
+    return tok;
+  }
+  // a click on a button with this custom_id
+  function click(customId, member) {
+    const id = String(iid++), tok = 'itok' + id, m = member || { user: { id: '42', username: 'Steve' }, roles: [], permissions: '0' };
+    const d = { id, token: tok, type: 3, guild_id: guildId, member: m, data: { custom_id: customId, component_type: 2 } };
+    for (const s of sockets) s.write(frame(JSON.stringify({ op: 0, t: 'INTERACTION_CREATE', s: ++seq, d })));
+    return tok;
+  }
   return new Promise(ok => server.listen(0, '127.0.0.1', () => {
     const port = server.address().port;
-    ok({ api: `http://127.0.0.1:${port}/api/v10`, gateway: `ws://127.0.0.1:${port}/?v=10&encoding=json`, log, command, close: () => { for (const s of sockets) s.destroy(); server.close(); } });
+    ok({ api: `http://127.0.0.1:${port}/api/v10`, gateway: `ws://127.0.0.1:${port}/?v=10&encoding=json`, log, command, subcommand, click, close: () => { for (const s of sockets) s.destroy(); server.close(); } });
   }));
 }
 module.exports = { start };
