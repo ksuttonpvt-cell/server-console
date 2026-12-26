@@ -38,7 +38,8 @@ See [CHANGELOG.md](CHANGELOG.md) for what changed.
 - **Server settings:** memory, game settings, all of `server.properties`, restart after a
   crash, daily restart with warnings, start with the console.
 - **Updates itself** from GitHub (Dashboard settings → Console updates), downloading only the
-  files that changed. Tell-me or automatic mode, with Undo.
+  files that changed. Tell-me or automatic mode, with Undo. **Zero downtime:** servers run in a
+  small keeper program (`lib/host.js`) and keep running while the console restarts.
 - **Daily summary** in Discord, every morning (Dashboard settings → Daily summary): for each
   server, who played and for how long, the peak and new players, uptime and crashes,
   average and lowest TPS, backups, disk space and pack version. `/summary` shows it so far.
@@ -188,6 +189,7 @@ Discord (`test/mockdiscord.js`), no real Discord or Minecraft needed:
 - `node test/whitelist.js` — /whitelist, /signup with approve buttons and DMs, sign-up modes
 - `node test/summary.js` — the daily summary's numbers, a console restart, the automatic post
 - `node test/scan.js` — finding servers in a folder
+- `node test/selfrestart-legacy.js` — the same, for servers started without a keeper
 - `node test/selfupdate.js` — the console updating itself from a pretend GitHub, Undo, bad downloads
 
 ## License

@@ -82,7 +82,7 @@ const sha1 = t => crypto.createHash('sha1').update(t).digest('hex');
     } finally { app.kill(); }
   } finally {
     mock.close(); try { execSync(`pkill -f "${path.join(SRC, 'test', 'fakemc.js')}"`); } catch {}
-    fs.rmSync(TMP, { recursive: true, force: true });
+    await sleep(700); fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
     console.log(`\n${ok} passed, ${bad} failed`); process.exit(bad ? 1 : 0);
   }
 })();

@@ -54,7 +54,7 @@ let ok = 0, bad = 0; const check = (name, cond, extra = '') => { cond ? ok++ : b
     check('a wrong-looking token is rejected', /doesn't look like a bot token/.test(bad1.error || ''), JSON.stringify(bad1));
     check('nothing crashed', !/TypeError|ReferenceError|SyntaxError/.test(out), out.slice(-1500));
   } finally {
-    app.kill(); dc.close(); fs.rmSync(TMP, { recursive: true, force: true });
+    app.kill(); dc.close(); await sleep(700); fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
     console.log(`\n${ok} passed, ${bad} failed`); if (bad) console.log('--- console output ---\n' + out.slice(-3000));
     process.exit(bad ? 1 : 0);
   }

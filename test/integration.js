@@ -61,7 +61,7 @@ let ok = 0, bad = 0; const check = (name, cond, extra = '') => { cond ? ok++ : b
     const h = await api('GET', '/api/health');
     check('health reports disk space', h.servers[0].disk && h.servers[0].disk.free > 0, JSON.stringify(h).slice(0, 200));
   } finally {
-    app.kill(); mock.close(); fs.rmSync(TMP, { recursive: true, force: true });
+    app.kill(); mock.close(); await sleep(700); fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
     console.log(`\n${ok} passed, ${bad} failed`); if (bad) console.log('--- console output ---\n' + out.slice(-3000));
     process.exit(bad ? 1 : 0);
   }

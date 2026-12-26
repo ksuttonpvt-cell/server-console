@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.5.0 — zero-downtime updates
+
+- **Servers keep running when the console restarts.** Each Minecraft server now runs inside a
+  small keeper program. When the console restarts (for an update, or even after a crash), your
+  servers stay up and players stay connected; the console reconnects to them within seconds,
+  with the recent log. Console updates no longer stop anything.
+- **Page-only updates don't restart at all:** if an update only changes the web page or the
+  docs, it's installed and open pages reload themselves.
+- If the console gives up after crashing 4 times, it stops the servers cleanly instead of
+  leaving them running with nothing watching them.
+- Closing the console window or pressing Ctrl+C still stops your servers cleanly.
+- Note: servers that were started by an older version are restarted once by this update.
+
 ## 1.4.0 — the console updates itself
 
 - **Console updates from GitHub:** Dashboard settings → Console updates. The console checks

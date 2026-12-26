@@ -74,6 +74,9 @@ function openServer(id) {
   const es = new EventSource(`/api/servers/${id}/events`); S.es = es;
   es.onmessage = ev => {
     const m = JSON.parse(ev.data);
+    // after a console update the page reloads itself so it matches the new version
+    if ((m.type === 'init' || m.type === 'reload') && m.v) { if (S.pageVersion && S.pageVersion !== m.v) { toast(`Server Console updated to ${m.v}. Reloading…`); setTimeout(() => location.reload(), 1200); return; } S.pageVersion = m.v; }
+    if (m.type === 'reload') { toast('The page was updated. Reloading…'); setTimeout(() => location.reload(), 1200); return; }
     if (m.type === 'init') { S.log = m.log; S.hist = m.hist; S.status = m.status; S.sys = m.sys; refresh(true); }
     else if (m.type === 'log') { S.log.push(m); if (S.log.length > 2000) S.log.shift(); appendLog(m); }
     else if (m.type === 'status') { S.status = m.status; refresh(); }

@@ -9,10 +9,13 @@ const rcon = require('./lib/rcon'), { RunState, alive, looksLikeServer, killTree
 const packs = require('./lib/packs'), updater = require('./lib/updater'), ftb = require('./lib/ftb'), wl = require('./lib/whitelist');
 const { DayStats, summaryEmbed } = require('./lib/stats');
 const { SelfUpdater } = require('./lib/selfupdate');
+const { HostChild } = require('./lib/host');
+const HOSTS = path.join(__dirname, 'data', 'hosts');      // where server keepers say how to reach them
+const USE_HOST = process.env.MCD_NO_KEEPER !== '1';
 
 const WIN = process.platform === 'win32';
 const ROOT = __dirname;
-const VERSION = (() => { try { return require('./package.json').version; } catch { return 'dev'; } })();
+let VERSION = (() => { try { return require('./package.json').version; } catch { return 'dev'; } })();
 const DATA = path.join(ROOT, 'data');
 const PUB = path.join(ROOT, 'public');
 const CFG_FILE = path.join(DATA, 'config.json');
@@ -255,14 +258,33 @@ class Mc {
     this.loader = plan.loader || findArgsFile(this.dir)?.loader || (wantedNeoForge(this.dir) ? 'neoforge' : null) || (/fabric/i.test(plan.label) ? 'fabric' : /paper|purpur/i.test(plan.label) ? 'paper' : 'vanilla');
     this.players.clear(); this.tps = this.mspt = null; this.ram = this.cpu = null; this.lastCpu = null;
     this.info(`Starting (${plan.label})`);
-    const child = spawn(plan.cmd, plan.args, { cwd: this.dir, shell: !!plan.shell, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    let child;
+    if (USE_HOST) {
+      // the server runs inside a small keeper program, so it keeps running when the console restarts
+      this.child = { pending: true }; this.setState('starting');
+      try { child = await HostChild.launch(this.s.id, plan, this.dir, HOSTS); }
+      catch (e) { this.child = null; this.info(`Could not start: ${e.message}. Is Java 21 installed? Set the Java path in Server settings.`); return this.setState('stopped'); }
+    } else child = spawn(plan.cmd, plan.args, { cwd: this.dir, shell: !!plan.shell, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     this.child = child; this.startedAt = Date.now(); this.readyAt = null; this.stopping = false; this.setState('starting');
-    runState.setChild(this.s.id, child.pid, { hint: plan.label });
+    runState.setChild(this.s.id, child.pid, { hint: plan.label, keeper: !!child.isHost });
+    this.wire(child);
+  }
+  wire(child) {
     const onData = kind => { let buf = ''; return d => { buf += d.toString(); let i; while ((i = buf.indexOf('\n')) >= 0) { this.line(buf.slice(0, i).replace(/\r$/, ''), kind); buf = buf.slice(i + 1); } }; };
     child.stdout.on('data', onData('out')); child.stderr.on('data', onData('err'));
     child.stdin.on('error', () => {});
     child.on('error', e => { this.info(`Could not start: ${e.message}. Is Java 21 installed? Set the Java path in Server settings.`); });
     child.on('exit', code => this.exited(code));
+  }
+  // The console restarted while this server kept running in its keeper: pick it up again.
+  adopt(child) {
+    this.child = child; this.startedAt = child.startedAt; this.stopping = false;
+    for (const [kind, l] of child.backlog.slice(-300)) this.push(l, kind);       // show recent output, without re-announcing it
+    this.loader = this.loader || findArgsFile(this.dir)?.loader || (wantedNeoForge(this.dir) ? 'neoforge' : null);
+    runState.setChild(this.s.id, child.pid, { keeper: true });
+    this.wire(child);
+    if (child.ready) { this.readyAt = Date.now(); this.setState('running'); setTimeout(() => this.poll(), 1500); } else { this.readyAt = null; this.setState('starting'); }
+    this.info('Reconnected to the running server. It kept running while the console restarted.');
   }
   line(l, kind) {
     if (Date.now() < this.suppressUntil && POLL_RE.test(l)) return this.parsePoll(l);
@@ -301,7 +323,7 @@ class Mc {
     if (this.tps < 15) { if (++this.lagCount >= 3 && !this.lagAlerted) { this.lagAlerted = true; this.stats.count('lag'); discord('lag', this.s, `TPS has been about ${this.tps.toFixed(1)} for a minute (20 is normal). Players will notice lag. Run \`spark profile\` to find the cause.`); this.pushStatus(true); } }
     else if (this.tps >= 18) { if (this.lagAlerted) discord('lag', this.s, `Back to normal: ${this.tps.toFixed(1)} TPS.`, `Lag is over - ${this.s.name}`); this.lagCount = 0; this.lagAlerted = false; }
   }
-  write(cmd) { if (!this.child) return false; try { this.child.stdin.write(cmd + '\n'); return true; } catch { return false; } }
+  write(cmd) { if (!this.child || this.child.pending) return false; try { this.child.stdin.write(cmd + '\n'); return true; } catch { return false; } }
   command(cmd) { cmd = String(cmd).replace(/^\//, '').trim(); if (!cmd) return; this.push('> ' + cmd, 'cmd'); return this.write(cmd); }
   quiet(cmd) { this.suppressUntil = Date.now() + 4000; this.write(cmd); }
   poll() {
@@ -319,7 +341,7 @@ class Mc {
     for (let i = 0; i < 120 && this.child === child; i++) await sleep(1000);
     if (this.child === child) { this.info('Server did not stop in 2 minutes, forcing it to close.'); this.kill(); }
   }
-  kill() { if (!this.child) return; const pid = this.child.pid; this.stopping = true; if (WIN) run('taskkill', ['/PID', String(pid), '/T', '/F']); else try { this.child.kill('SIGKILL'); } catch {} }
+  kill() { if (!this.child || this.child.pending) return; if (this.child.isHost) { this.stopping = true; return this.child.kill(); } const pid = this.child.pid; this.stopping = true; if (WIN) run('taskkill', ['/PID', String(pid), '/T', '/F']); else try { this.child.kill('SIGKILL'); } catch {} }
   // stop, back up while the server is off (the safest time), start again
   async dailyRestart() {
     this.info('Daily restart: stopping, backing up, starting again.');
@@ -632,6 +654,9 @@ let sysNow = null; setInterval(() => { sysNow = sysStats(); }, 5000);
 
 // ---------- updating the console itself ----------
 const RESTART_MARK = path.join(DATA, 'self-update', 'restart.json');
+function broadcastReload() { for (const p of procs.values()) p.send({ type: 'reload', v: VERSION }); }
+// files that can change without restarting anything (the page is read from disk on every visit)
+const SOFT_FILE = /^(public\/|test\/|[^/]+\.md$|LICENSE$|package\.json$|\.git(attributes|ignore)$)/;
 const selfUp = new SelfUpdater(ROOT, process.env.MCD_GH_REPO || (require('./package.json').repository) || 'ksuttonpvt-cell/server-console');
 const selfJob = { phase: 'idle', log: [], error: null };
 const selfLog = m => { selfJob.log.push({ t: Date.now(), msg: m }); console.log('Console update: ' + m); };
@@ -647,13 +672,15 @@ async function checkSelf(quiet = true) {
 }
 // stop the servers cleanly, remember which were running, and restart the console into the new files
 async function restartConsole(who, undo = false) {
-  const running = [...procs.values()].filter(p => p.child);
+  const all = [...procs.values()].filter(p => p.child);
+  const running = all.filter(p => !p.child.isHost);        // only servers started before keepers existed need stopping
+  if (all.length > running.length) selfLog(`${all.length - running.length} server${all.length - running.length === 1 ? '' : 's'} keep${all.length - running.length === 1 ? 's' : ''} running through the restart.`);
   const playing = running.filter(p => p.players.size);
   const wait = +(process.env.MCD_SELFUPDATE_WAIT_MS || 60000);
   if (playing.length) { for (const p of playing) p.write(`say The server restarts in ${Math.round(wait / 1000)} seconds for a quick update. Back in a few minutes!`); selfLog(`Players are online, so waiting ${Math.round(wait / 1000)} seconds first.`); await sleep(wait); }
   selfLog(running.length ? `Stopping ${running.map(p => p.s.name).join(', ')}...` : 'Restarting the console...');
   await Promise.all(running.map(p => p.stop('Restarting for a Server Console update. Back soon!')));
-  fs.writeFileSync(RESTART_MARK, JSON.stringify({ at: Date.now(), who, from: VERSION, running: running.map(p => p.s.id), undo }));
+  fs.writeFileSync(RESTART_MARK, JSON.stringify({ at: Date.now(), who, from: VERSION, running: all.map(p => p.s.id), undo }));
   for (const p of procs.values()) { p.stats.everyoneLeft(); p.stats.save(); }
   runState.markClean(); setTimeout(() => process.exit(4), 300);   // 4 = "restart me straight away" for Start Server Console.bat
 }
@@ -665,6 +692,14 @@ async function installSelf(who) {
     const u = fresh ? selfUp.last : await selfUp.check(); if (!u.available) { selfJob.phase = 'idle'; selfLog('Already up to date.'); return false; }
     await selfUp.apply(u, selfLog);
     activity.add({ who, action: 'install console update', detail: `${u.changed.length} files${u.latest ? `, ${VERSION} → ${u.latest}` : ''}` });
+    // only the web page, docs or tests changed: nothing running needs to restart
+    const soft = u.changed.every(f => SOFT_FILE.test(f.path)) && u.removed.every(f => SOFT_FILE.test(f));
+    if (soft) {
+      const from = VERSION; try { VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version; } catch {}
+      selfLog('Only the web page changed, so nothing had to restart. Reloading the page.'); selfJob.phase = 'done'; selfJob.reload = Date.now();
+      broadcastReload(); discord('update', null, `The Server Console updated itself${from !== VERSION ? ` from **${from}** to **${VERSION}**` : ''}. Only the web page changed: nothing restarted.`, 'Server Console updated');
+      return true;
+    }
     selfJob.phase = 'restarting'; await restartConsole(who); return true;
   } catch (e) { selfJob.phase = 'failed'; selfJob.error = e.message; selfLog(e.message); throw e; }
 }
@@ -735,7 +770,7 @@ async function recoverServers() {
   const back = [];
   if (!runState.previousUnclean) return back;
   for (const [id, c] of Object.entries(runState.previous.children || {})) {
-    const p = procs.get(id); if (!p || !(await looksLikeServer(c.pid, c.hint))) continue;
+    const p = procs.get(id); if (!p || p.child || c.keeper || !(await looksLikeServer(c.pid, c.hint))) continue;
     p.info('This server kept running while the console was down, so the console can\'t control it. Stopping that copy and starting it again.');
     let clean = false; const r = rcon.fromProps(readProps(p.dir));
     if (r) {
@@ -751,15 +786,32 @@ async function recoverServers() {
 function lastConsoleError() {
   try { const t = fs.readFileSync(CRASH_LOG, 'utf8').trim().split(/\n(?=\[\d{4}-)/).pop(); return t.split('\n').slice(0, 2).join(' ').replace(/^\[[^\]]+\]\s*/, '').slice(0, 300); } catch { return ''; }
 }
+// Servers that kept running in their keepers while the console was away: reconnect to them.
+async function reattachServers() {
+  const kept = [], stoppedMeanwhile = [];
+  for (const p of procs.values()) {
+    let r = null; try { r = await HostChild.attach(p.s.id, HOSTS); } catch {}
+    if (!r) continue;
+    if (r.child) { p.adopt(r.child); kept.push(p); }
+    else if (r.exit) {
+      for (const [kind, l] of (r.exit.tail || []).slice(-60)) p.push(l, kind);
+      const crashed = r.exit.code !== 0 && r.exit.code !== null;
+      p.info(`This server stopped while the console was closed (code ${r.exit.code}).`);
+      if (crashed) { p.setState('crashed'); stoppedMeanwhile.push(p); }
+    }
+  }
+  return { kept, stoppedMeanwhile };
+}
 (async () => {
-  let back = [];
-  try { back = await recoverServers(); } catch (e) { noteCrash('Recovery problem', e); }
+  let back = [], kept = [];
+  try { const r = await reattachServers(); kept = r.kept; back.push(...r.stoppedMeanwhile.filter(p => p.s.autoRestart)); } catch (e) { noteCrash('Reconnect problem', e); }
+  try { back.push(...await recoverServers()); } catch (e) { noteCrash('Recovery problem', e); }
   const RESTARTS = path.join(DATA, 'restarts.json');
   let planned = null; try { planned = JSON.parse(fs.readFileSync(RESTART_MARK, 'utf8')); fs.unlinkSync(RESTART_MARK); } catch {}
   if (planned && Date.now() - planned.at < 15 * 60000) {
-    back = (planned.running || []).map(id => procs.get(id)).filter(Boolean);
+    back = (planned.running || []).map(id => procs.get(id)).filter(p => p && !p.child);
     activity.add({ who: planned.who || 'Server Console', action: planned.undo ? 'console update undone' : 'console updated', detail: `${planned.from} → ${VERSION}` });
-    discord('update', null, planned.undo ? `The last Server Console update was undone (now ${VERSION}).` : `The Server Console updated itself from **${planned.from}** to **${VERSION}**.${back.length ? `\nStarting again: ${back.map(p => p.s.name).join(', ')}` : ''}`, planned.undo ? 'Console update undone' : 'Server Console updated');
+    discord('update', null, planned.undo ? `The last Server Console update was undone (now ${VERSION}).` : `The Server Console updated itself from **${planned.from}** to **${VERSION}**.${kept.length ? `\nKept running: ${kept.map(p => p.s.name).join(', ')} (no downtime).` : ''}${back.length ? `\nStarting again: ${back.map(p => p.s.name).join(', ')}` : ''}`, planned.undo ? 'Console update undone' : 'Server Console updated');
     try { fs.unlinkSync(RESTARTS); } catch {}
   } else if (RESTARTED) {
     let times = []; try { times = JSON.parse(fs.readFileSync(RESTARTS, 'utf8')); } catch {}
@@ -767,11 +819,13 @@ function lastConsoleError() {
     const err = lastConsoleError(), url = cfg.discord.webhook || cfg.discord.statusWebhook;
     if (times.length >= 4) {
       console.log('\n  The Server Console crashed 4 times in 10 minutes, so it stopped restarting itself.\n  Last error: ' + err + '\n');
+      // nothing will be watching the servers now, so stop them cleanly rather than leave them running alone
+      await Promise.all(kept.map(p => p.stop('The Server Console has a problem, so the server is stopping safely.')));
       if (url) await D.post(url, { username: 'Server Console', embeds: [D.alertEmbed('crash', 'Server Console keeps crashing', `It crashed 4 times in 10 minutes, so it stopped restarting itself. Your servers are **off** until someone starts it again.${err ? `\n**Last error:** ${err}` : ''}\nSee data\\console-crash.log on the PC.`)] }).catch(() => {});
       runState.markClean(); process.exit(3);
     }
     activity.add({ who: 'Server Console', action: 'restarted itself after a crash', detail: err || undefined });
-    discord('crash', null, `The Server Console crashed and started itself again.${back.length ? `\nServers restarted: ${back.map(p => p.s.name).join(', ')}` : ''}${err ? `\n**Error:** ${err}` : ''}`, 'Server Console restarted after a crash');
+    discord('crash', null, `The Server Console crashed and started itself again.${kept.length ? `\nKept running: ${kept.map(p => p.s.name).join(', ')}` : ''}${back.length ? `\nServers restarted: ${back.map(p => p.s.name).join(', ')}` : ''}${err ? `\n**Error:** ${err}` : ''}`, 'Server Console restarted after a crash');
   } else { try { fs.unlinkSync(RESTARTS); } catch {} }
   setTimeout(() => {
     for (const p of procs.values()) if (!p.child && (back.includes(p) || p.s.autoStart)) {
@@ -1096,7 +1150,7 @@ R('POST', '/api/servers/(\\w+)/command', async (req, res, url, [id]) => { const 
 R('GET', '/api/servers/(\\w+)/events', async (req, res, url, [id]) => {
   const p = srv(id);
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
-  res.write(`data: ${JSON.stringify({ type: 'init', log: p.log.slice(-600), hist: p.hist, status: p.status(), sys: sysStats() })}\n\n`);
+  res.write(`data: ${JSON.stringify({ type: 'init', v: VERSION, log: p.log.slice(-600), hist: p.hist, status: p.status(), sys: sysStats() })}\n\n`);
   p.clients.add(res); const ka = setInterval(() => res.write(': ka\n\n'), 25000);
   req.on('close', () => { clearInterval(ka); p.clients.delete(res); });
 });
@@ -1293,8 +1347,9 @@ server.listen(PORT, '0.0.0.0', () => {
 let shuttingDown = false;
 async function shutdown() {
   if (shuttingDown) return; shuttingDown = true;
-  console.log('Stopping servers...'); await Promise.all([...procs.values()].filter(p => p.child).map(p => p.stop('Server Console closing')));
+  console.log('Stopping servers...'); for (const p of procs.values()) if (p.child && p.state === 'running') p.write('say Server Console closing, stopping the server.');
+  await Promise.all([...procs.values()].filter(p => p.child).map(p => p.stop()));
   for (const p of procs.values()) { p.stats.everyoneLeft(); p.stats.save(); }
   runState.markClean(); process.exit(0);
 }
-process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown); process.on('SIGHUP', shutdown);   // SIGHUP: the window was closed

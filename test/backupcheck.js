@@ -65,7 +65,7 @@ const mkWorld = (dir, regions = 3) => {
       check('an existing backup can be checked on demand', c.check && c.check.state === 'ok', JSON.stringify(c));
     } finally { app.kill(); mock.close(); }
   } finally {
-    fs.rmSync(TMP, { recursive: true, force: true });
+    await sleep(700); fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
     console.log(`\n${ok} passed, ${bad} failed`); process.exit(bad ? 1 : 0);
   }
 })();

@@ -83,7 +83,7 @@ const PROFILES = { steve: ['069a79f444e94726a5befca90e38aaf5', 'Steve'], alex: [
     check('nothing crashed', !/TypeError|ReferenceError|SyntaxError/.test(out), out.slice(-1500));
   } finally {
     app.kill(); dc.close(); mojang.close(); try { execSync(`pkill -f "${path.join(SRC, 'test', 'fakemc.js')}"`); } catch {}
-    fs.rmSync(TMP, { recursive: true, force: true });
+    await sleep(700); fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
     console.log(`\n${ok} passed, ${bad} failed`); if (bad) console.log(out.slice(-2500)); process.exit(bad ? 1 : 0);
   }
 })();

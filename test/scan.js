@@ -33,7 +33,7 @@ const w = (f, t = 'x') => { fs.mkdirSync(path.dirname(f), { recursive: true }); 
     const miss = await api('GET', `/api/scan?path=${encodeURIComponent(path.join(TMP, 'nope'))}`);
     check('a folder that does not exist is reported', /does not exist/.test(miss.error || ''));
   } finally {
-    app.kill(); fs.rmSync(TMP, { recursive: true, force: true });
+    app.kill(); await sleep(700); fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
     console.log(`\n${ok} passed, ${bad} failed`); if (bad) console.log(out.slice(-1500)); process.exit(bad ? 1 : 0);
   }
 })();

@@ -7,6 +7,8 @@ const { alive } = require('../lib/runstate');
 const SRC = path.resolve(__dirname, '..'), TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'mcsr-'));
 const APP = path.join(TMP, 'app'), SRV = path.join(TMP, 'srv'), PORT = 19100 + Math.floor(Math.random() * 90);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const KEEPER = process.env.MCD_NO_KEEPER !== '1';   // servers in keepers keep running; without, they're stopped and started again
+console.log(KEEPER ? '(servers run in keepers)' : '(old style: servers are children of the console)');
 let ok = 0, bad = 0; const check = (name, cond, extra = '') => { cond ? ok++ : bad++; console.log(`${cond ? 'PASS' : 'FAIL'}  ${name}${cond ? '' : '  ' + extra}`); };
 
 (async () => {
@@ -43,23 +45,29 @@ let ok = 0, bad = 0; const check = (name, cond, extra = '') => { cond ? ok++ : b
     await api('POST', '/api/_test/crash');
     check('console crashed (exit code 1)', await waitFor(() => exitCodes[0] === 1, 5000), JSON.stringify(exitCodes));
     check('the server kept running without the console', alive(pid1));
-    check('restarted console takes the server back and starts it again', await waitFor(async () => (await running()) && serverPid() && serverPid() !== pid1, 30000));
-    check('the orphaned copy was stopped', !alive(pid1));
+    if (KEEPER) {
+      check('restarted console reconnects to the same server (no restart)', await waitFor(async () => (await running()) && serverPid() === pid1, 30000), `${serverPid()} vs ${pid1}`);
+      const log = await api('GET', '/api/servers'); 
+      check('the server is still controllable after reconnecting', (await api('POST', '/api/servers/aaa/command', { cmd: 'list' })).ok === true && alive(pid1));
+    } else {
+      check('restarted console takes the server back and starts it again', await waitFor(async () => (await running()) && serverPid() && serverPid() !== pid1, 30000));
+      check('the orphaned copy was stopped', !alive(pid1));
+    }
     await waitFor(() => titles().some(t => /Server Console restarted after a crash/.test(t)), 5000);
     const t = titles().find(t => /Server Console restarted after a crash/.test(t)) || '';
-    check('Discord is told, with the error and the restarted server', /Test crash/.test(t) && /Servers restarted: ATM10/.test(t), titles().join(' | '));
+    check('Discord is told, with the error and the server', /Test crash/.test(t) && (KEEPER ? /Kept running: ATM10/ : /Servers restarted: ATM10/).test(t), titles().join(' | '));
     const act = await api('GET', '/api/activity');
     check('activity log notes the self-restart', (act.items || []).some(a => /restarted itself/.test(a.action)), JSON.stringify(act).slice(0, 300));
     for (let i = 0; i < 3; i++) { await waitFor(running, 30000); await api('POST', '/api/_test/crash'); await waitFor(() => exitCodes.length >= i + 2, 5000); }
     const code = await Promise.race([loopEnded, sleep(30000).then(() => 'timeout')]);
     check('gives up after 4 crashes in 10 minutes (exit code 3)', code === 3, `${code} ${JSON.stringify(exitCodes)}`);
     check('Discord is told it stopped trying', titles().some(t => /Server Console keeps crashing/.test(t)), titles().join(' | '));
-    const last = serverPid(); // the gave-up run doesn't start servers
-    check('after giving up, no server is left running behind the console', !last || !alive(last));
+    const last = serverPid() || pid1;
+    check('after giving up, no server is left running behind the console', await waitFor(() => !alive(last) && !alive(pid1), 30000));
   } finally {
     for (const p of runs) { try { p.kill('SIGKILL'); } catch {} }
     try { execSync(`pkill -f "${path.join(SRC, 'test', 'fakemc.js')}"`); } catch {}
-    mock.close(); fs.rmSync(TMP, { recursive: true, force: true });
+    mock.close(); await sleep(700); fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
     console.log(`\n${ok} passed, ${bad} failed`); process.exit(bad ? 1 : 0);
   }
 })();

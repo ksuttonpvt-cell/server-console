@@ -39,7 +39,7 @@ let ok = 0, bad = 0; const check = (name, cond, extra = '') => { cond ? ok++ : b
     check('"Send now" posts right away', r2.ok && heard(await log(), 'Hello from the web page') === 1, JSON.stringify(r2));
   } finally {
     app.kill(); try { execSync(`pkill -f "${path.join(SRC, 'test', 'fakemc.js')}"`); } catch {}
-    fs.rmSync(TMP, { recursive: true, force: true });
+    await sleep(700); fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
     console.log(`\n${ok} passed, ${bad} failed`); process.exit(bad ? 1 : 0);
   }
 })();
