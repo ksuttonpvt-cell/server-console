@@ -847,6 +847,7 @@ const selfUp = new SelfUpdater(ROOT, process.env.MCD_GH_REPO || (require('./pack
 const selfJob = { phase: 'idle', log: [], error: null };
 const selfLog = m => { selfJob.log.push({ t: Date.now(), msg: m }); console.log('Console update: ' + m); };
 async function checkSelf(quiet = true) {
+  if (quiet && cfg.selfUpdate.mode === 'off') return null;     // "Never check": don't contact GitHub (Check now still works)
   try {
     const u = await selfUp.check(); selfJob.error = null;
     if (u.available && cfg.selfUpdate.notified !== u.commit && cfg.selfUpdate.mode !== 'off') {
@@ -1741,7 +1742,7 @@ const server = http.createServer(async (req, res) => {
 // plainly instead of crashing over and over.
 server.on('error', e => {
   if (e.code !== 'EADDRINUSE') throw e;
-  console.log(`\n  ⚠️  Port ${PORT} is already in use, so this Server Console ${VERSION} can't start.\n  Most likely another copy of the Server Console (maybe an older version) is still running.\n  Close its window, or end "node.exe" in Task Manager → Details, then start this one again.\n  Folder of this copy: ${ROOT}\n`);
+  console.log(`\n  ⚠️  Port ${PORT} is already in use, so this Server Console ${VERSION} can't start.\n  Most likely another copy of the Server Console (maybe an older version) is still running.\n  Close its window, or end "node.exe" in Task Manager → Details, then start this one again.\n  Folder of this copy: ${ROOT}\n  (If the window then says it "crashed 4 times", ignore that line: it's only this.)\n`);
   runState.markClean(); process.exit(3);       // 3 = Start Server Console.bat stops trying and waits
 });
 server.listen(PORT, '0.0.0.0', () => {

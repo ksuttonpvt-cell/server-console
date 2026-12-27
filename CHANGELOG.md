@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.2 — small fixes
+
+- "Never check" for console updates now really doesn't contact GitHub (only **Check now** does).
+- The "port already in use" message says to ignore the start window's "crashed 4 times" line,
+  which isn't true in that case.
+
 ## 2.2.1 — updates install by themselves
 
 - **Automatic updates are now the standard:** consoles that were on "Tell me" switch to
