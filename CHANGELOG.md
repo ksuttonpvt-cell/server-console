@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.2.1 — updates install by themselves
+
+- **Automatic updates are now the standard:** consoles that were on "Tell me" switch to
+  automatic once (choosing "Tell me" again later is kept).
+- **Checks GitHub every 30 minutes** (was every 6 hours) and **installs right away**, not only at
+  night: your Minecraft servers keep running and players stay connected while it updates. Only a
+  server started by a very old version (before 1.5.0) would need a restart; then it waits for the
+  fallback time and an empty server.
+- A broken update isn't retried every half hour.
+- **If an older copy of the console is still running** (it holds the web page's port), the new
+  one now says so plainly, with what to do, instead of quietly failing to start.
+
 ## 2.2.0 — find what's causing lag
 
 - **Find lag** (Health & problems, and the button under Performance on every page): runs the

@@ -59,7 +59,10 @@ cfg.summary = { enabled: true, time: '09:00', lastSent: null, ...(cfg.summary ||
 // where the Minecraft game is installed, for vanilla pictures on the page (found automatically if blank)
 cfg.art = { gameJar: '', ...(cfg.art || {}) };
 // updates of the console itself from GitHub: 'notify' (tell me, I click Update), 'auto' (install at the set time when nobody is playing) or 'off'
-cfg.selfUpdate = { mode: 'notify', time: '04:00', notified: null, ...(cfg.selfUpdate || {}) };
+cfg.selfUpdate = { mode: 'auto', time: '04:00', notified: null, ...(cfg.selfUpdate || {}) };
+// 2.2.1: updates install by themselves (servers keep running through them). Consoles set up before
+// this were on "tell me" by default; move them to automatic once. Choosing a mode later is kept.
+if (!cfg.selfUpdate.autoSince) { if (cfg.selfUpdate.mode === 'notify') cfg.selfUpdate.mode = 'auto'; cfg.selfUpdate.autoSince = '2.2.1'; }
 let saveT = null;
 function save() { clearTimeout(saveT); saveT = setTimeout(() => fs.writeFile(CFG_FILE, JSON.stringify(cfg, null, 2), () => {}), 200); }
 const PORT = Number(process.env.PORT) || cfg.port || 8765;
@@ -848,7 +851,7 @@ async function checkSelf(quiet = true) {
     const u = await selfUp.check(); selfJob.error = null;
     if (u.available && cfg.selfUpdate.notified !== u.commit && cfg.selfUpdate.mode !== 'off') {
       cfg.selfUpdate.notified = u.commit; save();
-      discord('update', null, `A Server Console update is ready${u.latest && u.latest !== VERSION ? `: **${VERSION} → ${u.latest}**` : ''} (${u.changed.length} file${u.changed.length === 1 ? '' : 's'} changed).\n${u.message ? `*${u.message}*\n` : ''}${cfg.selfUpdate.mode === 'auto' ? `It installs itself at ${cfg.selfUpdate.time} when nobody is playing.` : 'Install it in Dashboard settings → Console updates.'}`, 'Console update available');
+      discord('update', null, `A Server Console update is ready${u.latest && u.latest !== VERSION ? `: **${VERSION} → ${u.latest}**` : ''} (${u.changed.length} file${u.changed.length === 1 ? '' : 's'} changed).\n${u.message ? `*${u.message}*\n` : ''}${cfg.selfUpdate.mode === 'auto' ? 'It installs itself in a moment; your Minecraft servers keep running.' : 'Install it in Dashboard settings → Console updates.'}`, 'Console update available');
     }
     return u;
   } catch (e) { selfJob.error = e.message; if (!quiet) throw e; return null; }
@@ -886,14 +889,24 @@ async function installSelf(who) {
     selfJob.phase = 'restarting'; await restartConsole(who); return true;
   } catch (e) { selfJob.phase = 'failed'; selfJob.error = e.message; selfLog(e.message); throw e; }
 }
-setTimeout(() => checkSelf(), +(process.env.MCD_SELFCHECK_DELAY_MS || 120000)); setInterval(() => checkSelf(), 6 * 3600000);
-setInterval(() => {     // automatic mode: install at the set time if there's an update and nobody is playing
-  const su = cfg.selfUpdate; if (su.mode !== 'auto' || !selfUp.last || !selfUp.last.available || selfJob.phase === 'working') return;
-  const [h, m] = (su.time || '04:00').split(':').map(Number), now = new Date(), at = new Date(now); at.setHours(h, m, 0, 0);
-  const late = now - at; if (late < 0 || late > 3 * 3600000) return;
-  if ([...procs.values()].some(p => p.players.size)) return;      // try again in a minute
-  installSelf('automatic console update').catch(() => {});
-}, 60000);
+// Check GitHub a minute after starting and then every 30 minutes (2 requests each: far below
+// GitHub's limit of 60 an hour), and install by itself in automatic mode.
+const SELF_EVERY = +(process.env.MCD_SELFCHECK_EVERY_MS || 30 * 60000);
+setTimeout(() => checkSelf().then(autoInstall), +(process.env.MCD_SELFCHECK_DELAY_MS || 60000));
+setInterval(() => checkSelf().then(autoInstall), SELF_EVERY);
+function autoInstall() {
+  const su = cfg.selfUpdate; if (su.mode !== 'auto' || !selfUp.last || !selfUp.last.available || selfJob.phase !== 'idle' && selfJob.phase !== 'failed' && selfJob.phase !== 'done') return;
+  if (selfJob.phase === 'failed' && selfJob.failedCommit === selfUp.last.commit) return;   // don't retry the same broken update every half hour
+  // Servers in a keeper keep running through the update, so it can go in straight away. A server
+  // started the old way would be stopped: then wait for the set time and an empty server.
+  const old = [...procs.values()].filter(p => p.child && !p.child.isHost);
+  if (old.length) {
+    const [h, m] = (su.time || '04:00').split(':').map(Number), now = new Date(), at = new Date(now); at.setHours(h, m, 0, 0);
+    const late = now - at; if (late < 0 || late > 3 * 3600000 || old.some(p => p.players.size)) return;
+  }
+  installSelf('automatic console update').catch(e => { selfJob.failedCommit = selfUp.last && selfUp.last.commit; console.log('Automatic console update failed: ' + e.message); });
+}
+setInterval(autoInstall, 60000);
 
 // ---------- daily summary ----------
 function summaryEmbeds(list = [...procs.values()]) {
@@ -1723,6 +1736,13 @@ const server = http.createServer(async (req, res) => {
     if (!exists(f) || fs.statSync(f).isDirectory()) f = path.join(PUB, 'index.html');
     res.writeHead(200, { 'content-type': MIME[path.extname(f)] || 'application/octet-stream', 'cache-control': 'no-cache' }); fs.createReadStream(f).pipe(res);
   } catch (e) { if (!res.headersSent) json(res, e.code === 404 ? 404 : 400, { error: e.message }); }
+});
+// Another program (usually an older copy of the console still running) has the port: say so
+// plainly instead of crashing over and over.
+server.on('error', e => {
+  if (e.code !== 'EADDRINUSE') throw e;
+  console.log(`\n  ⚠️  Port ${PORT} is already in use, so this Server Console ${VERSION} can't start.\n  Most likely another copy of the Server Console (maybe an older version) is still running.\n  Close its window, or end "node.exe" in Task Manager → Details, then start this one again.\n  Folder of this copy: ${ROOT}\n`);
+  runState.markClean(); process.exit(3);       // 3 = Start Server Console.bat stops trying and waits
 });
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`\n  Server Console ${VERSION} is running.\n  On this PC:   http://localhost:${PORT}`);

@@ -34,7 +34,7 @@ const msgs = []; const dmock = http.createServer((q, s) => { let t = ''; q.on('d
   execSync(`cp -r "${SRC}/." "${APP}"`); for (const d of ['data', '.git']) fs.rmSync(path.join(APP, d), { recursive: true, force: true }); fs.mkdirSync(path.join(APP, 'data'));
   fs.mkdirSync(SRV); fs.writeFileSync(path.join(SRV, 'server.properties'), 'motd=All The Mods 10 - 8.8\n');
   const curVer = require(path.join(SRC, 'package.json')).version;
-  fs.writeFileSync(path.join(APP, 'data', 'config.json'), JSON.stringify({ port: PORT, sessions: {}, discord: { webhook: 'https://discord.com/api/webhooks/1/x', liveStatus: false, events: {} },
+  fs.writeFileSync(path.join(APP, 'data', 'config.json'), JSON.stringify({ port: PORT, sessions: {}, selfUpdate: { mode: 'notify', autoSince: 'test' }, discord: { webhook: 'https://discord.com/api/webhooks/1/x', liveStatus: false, events: {} },
     servers: [{ id: 'atm', name: 'ATM10', dir: SRV, customCmd: `node "${path.join(SRC, 'test', 'fakemc.js')}"`, autoRestart: false, autoStart: true, backup: { everyHours: 0, keep: 2 } }] }));
   const ghp = gh.address().port;
   const env = { ...process.env, MCD_GH_API: `http://127.0.0.1:${ghp}/api`, MCD_GH_RAW: `http://127.0.0.1:${ghp}/raw`, MCD_GH_REPO: 'me/sc', MCD_SELFCHECK_DELAY_MS: '9999999', MCD_SELFUPDATE_WAIT_MS: '1500', MCD_DISCORD_MOCK: `http://127.0.0.1:${dmock.address().port}` };

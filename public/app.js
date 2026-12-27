@@ -720,8 +720,8 @@ async function renderGlobal() {
   <form class="card stack" id="cuf"><div class="head2"><h2>Console updates</h2><span class="mute" style="font-size:14px" id="cuver"></span></div>
     <p class="mute">Gets new versions of the Server Console from GitHub, downloading only the files that changed. Your settings, servers and backups are never touched.</p>
     <div id="custate" class="mute">Checking…</div>
-    <div class="grid"><label>When there's an update<select id="cumode">${[['notify', 'Tell me (Discord + here), I click Update'], ['auto', 'Install it automatically at the time below'], ['off', 'Never check']].map(([k, n]) => `<option value="${k}" ${(j.selfUpdate || {}).mode === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
-      <label>Automatic installs at<input type="time" id="cutime" value="${esc((j.selfUpdate || {}).time || '04:00')}"><span class="hint">Only when nobody is playing. Running servers are stopped cleanly and started again.</span></label></div>
+    <div class="grid"><label>When there's an update<select id="cumode">${[['auto', 'Install it automatically (recommended)'], ['notify', 'Tell me (Discord + here), I click Update'], ['off', 'Never check']].map(([k, n]) => `<option value="${k}" ${(j.selfUpdate || {}).mode === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+      <label>Fallback time<input type="time" id="cutime" value="${esc((j.selfUpdate || {}).time || '04:00')}"><span class="hint">Updates normally install within 30 minutes and your Minecraft servers keep running. Only a server started by a very old version would need a restart: then it waits for this time and an empty server.</span></label></div>
     <div class="row"><button class="go">Save</button><button type="button" class="ghost" id="cucheck">Check now</button></div></form>
   <form class="card stack" id="sumf"><h2>Daily summary</h2>
     <p class="mute">Once a day, a post in your alerts channel for each server: who played and for how long, the peak, new players, uptime and crashes, TPS, backups, disk space and pack version.</p>
