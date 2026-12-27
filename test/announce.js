@@ -1,6 +1,7 @@
 // Announcements test: posted only while players are online, on their own timers, one at a time.
 // (MCD_ANNOUNCE_UNIT_MS makes "1 minute" last 3 seconds here.)
 'use strict';
+process.env.MCD_NO_SELFUPDATE = process.env.MCD_NO_SELFUPDATE || '1';   // test copies never update themselves from the real GitHub
 const fs = require('fs'), path = require('path'), os = require('os');
 const { spawn, execSync } = require('child_process');
 const SRC = path.resolve(__dirname, '..'), TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'mcan-'));

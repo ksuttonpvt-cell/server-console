@@ -3,6 +3,7 @@
 // sleeping survives a console restart. The memory saver adds its Java settings and asks Java to
 // free memory once nobody is playing.
 'use strict';
+process.env.MCD_NO_SELFUPDATE = process.env.MCD_NO_SELFUPDATE || '1';   // test copies never update themselves from the real GitHub
 const fs = require('fs'), path = require('path'), os = require('os'), http = require('http'), net = require('net');
 const { spawn, execSync } = require('child_process');
 const { _proto: P } = require('../lib/sleeper');

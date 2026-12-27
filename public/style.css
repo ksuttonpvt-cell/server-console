@@ -257,3 +257,15 @@ h3 img.px{width:20px;height:20px;vertical-align:-3px}
   .srvcard{padding-bottom:8px}
 }
 .head.lg{width:36px;height:36px;font-size:17px;margin-right:4px}
+
+/* in-game chat */
+.chatbox{padding:0;overflow:hidden;display:flex;flex-direction:column}
+.chatlog{overflow:auto;padding:12px 14px;display:flex;flex-direction:column;gap:6px;background:light-dark(#fbfcf9,#121712);overscroll-behavior:contain}
+.chatbox form{padding:10px;border-top:1px solid var(--line)}
+.cm{display:flex;align-items:center;gap:8px;line-height:1.35}
+.cm .head{width:22px;height:22px;font-size:11px;flex:none}
+.cm .ct{font-size:12px;color:var(--mute);font-variant-numeric:tabular-nums;flex:none;width:58px}
+.cm.sys{color:var(--mute);font-size:14px}
+.cm.srv .cn{color:#b05fd6;font-weight:700}
+.cm.me .cn{color:#c9952b;font-weight:700}
+.cm .cn{margin-right:2px}

@@ -2,6 +2,7 @@
 // untouched, the running start script is left alone, servers stop and start again around the
 // restart, Undo works, and a damaged download or a broken server.js is refused.
 'use strict';
+process.env.MCD_NO_SELFUPDATE = process.env.MCD_NO_SELFUPDATE || '1';   // test copies never update themselves from the real GitHub
 const fs = require('fs'), path = require('path'), os = require('os'), http = require('http'), crypto = require('crypto');
 const { spawn, execSync } = require('child_process');
 const SRC = path.resolve(__dirname, '..'), TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'mcself-'));

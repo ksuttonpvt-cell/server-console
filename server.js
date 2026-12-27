@@ -264,29 +264,70 @@ class Mc {
     if (jar) return { cmd: java, args: [`-Xmx${readRam(this.dir) || this.s.ramGB || 4}G`, ...this.saverFlags(), '-jar', jar, 'nogui'], label: jar };
     return null;
   }
+  // ---------- in-game chat ----------
+  // "<Steve> hi", "[Not Secure] <Steve> hi", "[Server] hi", "Steve joined the game"
+  chatLine(l) {
+    let m, e = null;
+    if ((m = /\]:\s*(?:\[Not Secure\]\s*)?<([A-Za-z0-9_]{2,16})>\s?(.*)$/.exec(l))) e = { kind: 'chat', name: m[1], text: m[2] };
+    else if ((m = /\]:\s*\[(?:Server|Rcon)\]\s(.*)$/.exec(l))) e = { kind: 'server', text: m[1] };
+    else if ((m = /\]:\s*([A-Za-z0-9_]{2,16}) (joined|left) the game/.exec(l))) e = { kind: m[2] === 'joined' ? 'join' : 'leave', name: m[1] };
+    if (e) this.addChat(e);
+  }
+  addChat(e) {
+    e.t = Date.now(); this.chat = this.chat || []; this.chat.push(e); if (this.chat.length > 300) this.chat.shift();
+    this.send({ type: 'chat', e });
+  }
+  // A message from the console page, shown in game as "[Console] text" (or with the sender's name)
+  chatSend(text, from = 'Console') {
+    text = String(text || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 256);
+    if (!text) throw new Error('Type a message first.');
+    if (this.state !== 'running') throw new Error('The server is not running.');
+    this.write('tellraw @a ' + JSON.stringify(['', { text: `[${from}] `, color: 'gold' }, { text }]));
+    this.addChat({ kind: 'me', name: from, text });
+  }
   // ---------- Spark lag profiles ----------
   hasSpark() { try { return modsOf(this).some(m => m.enabled && /^spark$/i.test(m.id || '')); } catch { return false; } }
   async runSpark(seconds = 60, who = 'console') {
     if (this.state !== 'running' || !this.child) throw new Error('Start the server first: Spark profiles a running server.');
     if (this.sparkJob && this.sparkJob.phase === 'running') throw new Error('A lag profile is already running.');
     seconds = Math.min(600, Math.max(10, Math.round(+seconds) || 60));
-    const job = this.sparkJob = { phase: 'running', seconds, who, startedAt: Date.now(), url: null, error: null };
+    const job = this.sparkJob = { phase: 'running', seconds, who, startedAt: Date.now(), url: null, error: null, lines: [] };
     this.info(`Lag profile: Spark is watching the server for ${seconds} seconds...`);
     this.write(`spark profiler start --timeout ${seconds}`);
-    job.timer = setTimeout(() => { if (job.phase === 'running') this.sparkDone(null, "Spark didn't send a report link. Is the spark mod installed and up to date? Try `spark profiler` in the console."); }, (seconds + 120) * 1000);
+    // Spark also writes each report link to config/spark/activity.json: check it from when the timer ends
+    job.poll = setInterval(() => { if (Date.now() > job.startedAt + seconds * 1000) this.sparkFromActivity(); }, 3000);
+    job.timer = setTimeout(() => {
+      if (job.phase !== 'running') return;
+      if (this.sparkFromActivity()) return;
+      const last = job.lines.slice(-4).join(' | ');
+      this.sparkDone(null, `Spark didn't send a report link.${last ? ` Its last messages: ${last}` : ' Spark printed nothing at all: is the spark mod installed? Try typing "spark profiler" in the Console tab.'}`);
+    }, (seconds + 120) * 1000);
     this.send({ type: 'status', status: this.status() });
     return job;
   }
   sparkLine(l) {
-    const job = this.sparkJob, m = /https:\/\/spark\.lucko\.me\/[A-Za-z0-9]+/.exec(l);
+    const job = this.sparkJob, plain = l.replace(/\x1b\[[0-9;]*m/g, '').replace(/§./g, '');
+    if (/spark|⚡|profiler/i.test(plain)) { job.lines.push(plain.replace(/^.*?\]:\s*/, '').slice(0, 160)); if (job.lines.length > 20) job.lines.shift(); }
+    const m = /https?:\/\/spark\.lucko\.me\/[\w-]{4,}/.exec(plain);
     if (m) return this.sparkDone(m[0]);
     if (/profiler is already running|already a profiler running/i.test(l)) { this.info('Lag profile: one was already running, stopping it to get its report.'); this.write('spark profiler stop'); return; }
     if (Date.now() - job.startedAt < 8000 && /Unknown or incomplete command|Unknown command|Incorrect argument/i.test(l)) this.sparkDone(null, "This server doesn't have the spark mod. All the Mods packs include it; for other packs, add spark from Modrinth or CurseForge.");
     else if (/Failed to upload|upload failed|unable to upload/i.test(l)) this.sparkDone(null, 'Spark could not upload the report: ' + l.replace(/^.*?\]:\s*/, '').slice(0, 200));
   }
+  // the newest Profiler link in spark's activity log that is from this profile
+  sparkFromActivity() {
+    const job = this.sparkJob; if (!job || job.phase !== 'running') return false;
+    for (const f of [path.join(this.dir, 'config', 'spark', 'activity.json'), path.join(this.dir, 'spark', 'activity.json')]) {
+      let list; try { list = JSON.parse(fs.readFileSync(f, 'utf8')); } catch { continue; }
+      const hit = (Array.isArray(list) ? list : []).filter(a => a && a.data && /^https?:\/\//.test(a.data.value || '') && /profiler/i.test(a.type || '') && !/live/i.test(a.type || '') && +a.time >= job.startedAt - 5000)
+        .sort((a, b) => b.time - a.time)[0];
+      if (hit) { this.sparkDone(hit.data.value); return true; }
+    }
+    return false;
+  }
   sparkDone(url, error) {
     const job = this.sparkJob; if (!job || job.phase !== 'running') return;
-    clearTimeout(job.timer); delete job.timer;
+    clearTimeout(job.timer); delete job.timer; clearInterval(job.poll); delete job.poll;
     Object.assign(job, { phase: url ? 'done' : 'failed', url, error, doneAt: Date.now() });
     if (url) {
       this.info(`Lag profile ready: ${url}`);
@@ -403,6 +444,7 @@ class Mc {
   }
   line(l, kind) {
     if (/Saved the game|All dimensions are saved/.test(l)) this.savedAt = Date.now();
+    this.chatLine(l);
     if (this.sparkJob && this.sparkJob.phase === 'running') this.sparkLine(l);
     if (Date.now() < this.suppressUntil && POLL_RE.test(l)) return this.parsePoll(l);
     this.push(l, kind); this.parsePoll(l);
@@ -893,8 +935,12 @@ async function installSelf(who) {
 // Check GitHub a minute after starting and then every 30 minutes (2 requests each: far below
 // GitHub's limit of 60 an hour), and install by itself in automatic mode.
 const SELF_EVERY = +(process.env.MCD_SELFCHECK_EVERY_MS || 30 * 60000);
-setTimeout(() => checkSelf().then(autoInstall), +(process.env.MCD_SELFCHECK_DELAY_MS || 60000));
-setInterval(() => checkSelf().then(autoInstall), SELF_EVERY);
+// (the test copies turn this off so they never update themselves from the real GitHub mid-test)
+const SELF_AUTO = !(process.env.MCD_NO_SELFUPDATE === '1' && !process.env.MCD_GH_API);
+if (SELF_AUTO) {
+  setTimeout(() => checkSelf().then(autoInstall), +(process.env.MCD_SELFCHECK_DELAY_MS || 60000));
+  setInterval(() => checkSelf().then(autoInstall), SELF_EVERY);
+}
 function autoInstall() {
   const su = cfg.selfUpdate; if (su.mode !== 'auto' || !selfUp.last || !selfUp.last.available || selfJob.phase !== 'idle' && selfJob.phase !== 'failed' && selfJob.phase !== 'done') return;
   if (selfJob.phase === 'failed' && selfJob.failedCommit === selfUp.last.commit) return;   // don't retry the same broken update every half hour
@@ -907,7 +953,7 @@ function autoInstall() {
   }
   installSelf('automatic console update').catch(e => { selfJob.failedCommit = selfUp.last && selfUp.last.commit; console.log('Automatic console update failed: ' + e.message); });
 }
-setInterval(autoInstall, 60000);
+if (SELF_AUTO) setInterval(autoInstall, 60000);
 
 // ---------- daily summary ----------
 function summaryEmbeds(list = [...procs.values()]) {
@@ -1455,7 +1501,7 @@ R('POST', '/api/servers/(\\w+)/command', async (req, res, url, [id]) => { const 
 R('GET', '/api/servers/(\\w+)/events', async (req, res, url, [id]) => {
   const p = srv(id);
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
-  res.write(`data: ${JSON.stringify({ type: 'init', v: VERSION, log: p.log.slice(-600), hist: p.hist, status: p.status(), sys: sysStats() })}\n\n`);
+  res.write(`data: ${JSON.stringify({ type: 'init', v: VERSION, log: p.log.slice(-600), chat: (p.chat || []).slice(-200), hist: p.hist, status: p.status(), sys: sysStats() })}\n\n`);
   p.clients.add(res); const ka = setInterval(() => res.write(': ka\n\n'), 25000);
   req.on('close', () => { clearInterval(ka); p.clients.delete(res); });
 });
@@ -1690,8 +1736,10 @@ R('POST', '/api/servers/(\\w+)/share-log', async (req, res, url, [id]) => {
   json(res, 200, { url: j.url, file: path.basename(file) });
 });
 
-R('GET', '/api/servers/(\\w+)/spark', async (req, res, url, [id]) => { const p = srv(id), j = p.sparkJob; json(res, 200, { hasSpark: p.hasSpark(), running: p.state === 'running', autoSpark: p.s.autoSpark !== false, job: j ? { phase: j.phase, seconds: j.seconds, who: j.who, startedAt: j.startedAt, url: j.url, error: j.error } : null }); });
+R('GET', '/api/servers/(\\w+)/spark', async (req, res, url, [id]) => { const p = srv(id), j = p.sparkJob; json(res, 200, { hasSpark: p.hasSpark(), running: p.state === 'running', autoSpark: p.s.autoSpark !== false, job: j ? { phase: j.phase, seconds: j.seconds, who: j.who, startedAt: j.startedAt, url: j.url, error: j.error, last: (j.lines || []).slice(-3) } : null }); });
 R('POST', '/api/servers/(\\w+)/spark', async (req, res, url, [id]) => { const p = srv(id), { seconds } = await body(req); const j = await p.runSpark(seconds, webWho(req)); logAct(webWho(req), 'start lag profile', p.s, `${j.seconds} s`); json(res, 200, { ok: true, seconds: j.seconds }); });
+
+R('POST', '/api/servers/(\\w+)/chat', async (req, res, url, [id]) => { const p = srv(id), { text } = await body(req); p.chatSend(text); logAct(webWho(req), 'chat', p.s, String(text).slice(0, 120)); json(res, 200, { ok: true }); });
 
 R('GET', '/api/activity', async (req, res) => json(res, 200, { items: activity.recent(300) }));
 R('POST', '/api/discord-test', async (req, res) => { const { webhook } = await body(req); await D.post(webhook || cfg.discord.webhook || cfg.discord.statusWebhook, { username: 'Server Console', embeds: [D.alertEmbed('info', 'Test message', 'Your Server Console can post to this channel.')] }); json(res, 200, { ok: true }); });

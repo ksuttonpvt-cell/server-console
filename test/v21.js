@@ -2,6 +2,7 @@
 // nobody played, backup copies to a second folder, keeping backups by count/age/type, and
 // sharing a log on mclo.gs with IP addresses hidden.
 'use strict';
+process.env.MCD_NO_SELFUPDATE = process.env.MCD_NO_SELFUPDATE || '1';   // test copies never update themselves from the real GitHub
 const fs = require('fs'), path = require('path'), os = require('os'), http = require('http');
 const { spawn, execSync } = require('child_process');
 const mockDiscord = require('./mockdiscord');

@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.3.0 — in-game chat, Find lag fixed
+
+- **In-game chat page** (💬 Chat in the side bar): what players say, with their faces, plus joins,
+  leaves and [Server] messages, live. Type a message to send it to everyone in the game; it shows
+  as **[Console]**.
+- **Find lag returns the link reliably:** the console now also reads spark's own activity log
+  (`config/spark/activity.json`), so the report link is found even when it isn't printed in the
+  console, and links with color codes around them are recognised. If spark really sends nothing,
+  the message shows spark's last words so the cause is clear.
+
 ## 2.2.2 — small fixes
 
 - "Never check" for console updates now really doesn't contact GitHub (only **Check now** does).

@@ -1,6 +1,7 @@
 // Spark lag profile test: start a profile, get the report link (page, activity log, Discord),
 // one at a time, automatic profile when the lag alert fires, and a server without spark.
 'use strict';
+process.env.MCD_NO_SELFUPDATE = process.env.MCD_NO_SELFUPDATE || '1';   // test copies never update themselves from the real GitHub
 const fs = require('fs'), path = require('path'), os = require('os'), http = require('http'), zlib = require('zlib');
 const { spawn, execSync } = require('child_process');
 const SRC = path.resolve(__dirname, '..'), TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'mcspark-'));
@@ -46,6 +47,13 @@ function jar(file, toml) {   // a one-file stored zip, enough to look like a mod
     check('when it lags, a profile runs by itself and the link is posted', !!auto && alerts().some(a => /lagging/i.test(a) && /Spark lag profile is running/.test(a)), alerts().join(' | '));
     s = await api('GET', '/api/servers/atm/spark');
     check('...started by "automatic (lag alert)"', s.job.who === 'automatic (lag alert)', JSON.stringify(s.job));
+    check('the link is found even with color codes around it', s.job && /^https:\/\/spark\.lucko\.me\/Test\d+$/.test(s.job.url || ''), JSON.stringify(s.job));
+    // a spark that doesn't print the link: it's read from spark's own activity file
+    fs.writeFileSync(path.join(SRV, 'mods', 'sparkquiet'), '');
+    await sleep(1000); r = await api('POST', '/api/servers/atm/spark', { seconds: 10 });
+    s = await until(async () => { const x = await api('GET', '/api/servers/atm/spark'); return x.job && x.job.phase !== 'running' ? x : null; }, 30000);
+    check('when spark doesn\'t print the link, it\'s read from spark\'s activity file', s && s.job.phase === 'done' && s.job.url === 'https://spark.lucko.me/Quiet10', JSON.stringify(s));
+    fs.unlinkSync(path.join(SRV, 'mods', 'sparkquiet'));
     // without spark
     fs.writeFileSync(path.join(SRV, 'mods', 'nospark'), '');
     await api('POST', '/api/servers/atm/spark', { seconds: 10 });

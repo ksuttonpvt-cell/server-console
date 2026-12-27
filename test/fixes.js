@@ -1,5 +1,6 @@
 // Checks for bugs found in the 1.8.1 bug hunt, so they stay fixed.
 'use strict';
+process.env.MCD_NO_SELFUPDATE = process.env.MCD_NO_SELFUPDATE || '1';   // test copies never update themselves from the real GitHub
 const fs = require('fs'), path = require('path'), os = require('os');
 const { spawn, execSync } = require('child_process');
 const SRC = path.resolve(__dirname, '..'), TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'mcfix-'));

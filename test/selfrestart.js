@@ -1,6 +1,7 @@
 // Self-restart test: crash the console while a server runs, and check the restarted console
 // takes the server back, tells Discord, and gives up after 4 crashes in 10 minutes.
 'use strict';
+process.env.MCD_NO_SELFUPDATE = process.env.MCD_NO_SELFUPDATE || '1';   // test copies never update themselves from the real GitHub
 const fs = require('fs'), path = require('path'), os = require('os'), http = require('http');
 const { spawn, execSync } = require('child_process');
 const { alive } = require('../lib/runstate');

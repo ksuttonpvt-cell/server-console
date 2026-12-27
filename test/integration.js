@@ -1,6 +1,7 @@
 // End-to-end test: runs the console against the pretend server with a pretend Discord.
 // Usage: node test/integration.js <crash-report-file>
 'use strict';
+process.env.MCD_NO_SELFUPDATE = process.env.MCD_NO_SELFUPDATE || '1';   // test copies never update themselves from the real GitHub
 const http = require('http'), fs = require('fs'), path = require('path'), os = require('os');
 const { spawn, execSync } = require('child_process');
 const SRC = path.resolve(__dirname, '..'), TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'mcd-'));

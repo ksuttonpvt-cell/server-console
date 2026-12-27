@@ -1,6 +1,7 @@
 // Whitelist and sign-up test: /whitelist for admins, /signup for players with approve buttons and DMs,
 // automatic and off modes, and the web page's whitelist and requests.
 'use strict';
+process.env.MCD_NO_SELFUPDATE = process.env.MCD_NO_SELFUPDATE || '1';   // test copies never update themselves from the real GitHub
 const fs = require('fs'), path = require('path'), os = require('os'), http = require('http');
 const { spawn, execSync } = require('child_process');
 const mockDiscord = require('./mockdiscord');

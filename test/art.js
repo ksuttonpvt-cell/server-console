@@ -1,6 +1,7 @@
 // Artwork test: pictures read from mod files and the Minecraft game file (pretend ones built
 // here), the Mods list, switching a mod off, safety checks, and player heads with a cache.
 'use strict';
+process.env.MCD_NO_SELFUPDATE = process.env.MCD_NO_SELFUPDATE || '1';   // test copies never update themselves from the real GitHub
 const fs = require('fs'), path = require('path'), os = require('os'), http = require('http'), zlib = require('zlib');
 const { spawn, execSync } = require('child_process');
 const SRC = path.resolve(__dirname, '..'), TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'mcart-'));

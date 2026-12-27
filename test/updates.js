@@ -1,6 +1,7 @@
 // Pack update test: version checks, preparing an update from a server-files zip, applying it,
 // a failed update, and rolling back. Uses a pretend server, pretend Discord and pretend pack sites.
 'use strict';
+process.env.MCD_NO_SELFUPDATE = process.env.MCD_NO_SELFUPDATE || '1';   // test copies never update themselves from the real GitHub
 const fs = require('fs'), path = require('path'), os = require('os'), http = require('http');
 const { spawn, execSync } = require('child_process');
 const SRC = path.resolve(__dirname, '..'), TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'mcup-'));

@@ -3,7 +3,7 @@
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const app = $('#app');
-const S = { servers: [], sys: null, cur: null, tab: 'overview', log: [], hist: [], status: null, es: null, filter: 'all', hist2: [], cmdHist: [], cmdPos: -1, files: '.', wiz: null };
+const S = { servers: [], sys: null, cur: null, tab: 'overview', log: [], chat: [], hist: [], status: null, es: null, filter: 'all', hist2: [], cmdHist: [], cmdPos: -1, files: '.', wiz: null };
 try { const saved = JSON.parse(localStorage.getItem('mcd-ui') || '{}'); S.cur = saved.cur || null; S.tab = saved.tab || 'overview'; } catch {}
 const remember = () => { try { localStorage.setItem('mcd-ui', JSON.stringify({ cur: S.cur, tab: S.tab })); } catch {} };
 
@@ -67,7 +67,7 @@ function renderAuth(first) {
 }
 
 // ---------------- shell ----------------
-const TABS = [['overview', 'Overview', 'compass', '🧭'], ['console', 'Console', 'written', '📜'], ['players', 'Players', 'name_tag', '🏷️'], ['mods', 'Mods', 'star', '🧩'], ['backups', 'Backups', 'chest_minecart', '📦'],
+const TABS = [['overview', 'Overview', 'compass', '🧭'], ['console', 'Console', 'written', '📜'], ['players', 'Players', 'name_tag', '🏷️'], ['chat', 'Chat', 'feather', '💬'], ['mods', 'Mods', 'star', '🧩'], ['backups', 'Backups', 'chest_minecart', '📦'],
   ['updates', 'Updates', 'experience', '✨'], ['health', 'Health & problems', 'totem', '❤️'], ['files', 'Files', 'bookshelf', '📚'], ['settings', 'Server settings', 'crafting', '⚙️']];
 // the console's version, shown next to its name, with a badge when an update is ready
 function verBadge() {
@@ -93,7 +93,7 @@ function bindTop() {
   $('#logout').onclick = tryIt(async () => { await api('POST', '/api/logout'); boot(); });
 }
 function openServer(id) {
-  S.cur = id; remember(); S.log = []; S.hist = []; S.status = null;
+  S.cur = id; remember(); S.log = []; S.chat = []; S.hist = []; S.status = null;
   if (S.es) S.es.close();
   renderShell();
   const es = new EventSource(`/api/servers/${id}/events`); S.es = es;
@@ -102,7 +102,8 @@ function openServer(id) {
     // after a console update the page reloads itself so it matches the new version
     if ((m.type === 'init' || m.type === 'reload') && m.v) { if (S.pageVersion && S.pageVersion !== m.v) { toast(`Server Console updated to ${m.v}. Reloading…`); setTimeout(() => location.reload(), 1200); return; } S.pageVersion = m.v; }
     if (m.type === 'reload') { toast('The page was updated. Reloading…'); setTimeout(() => location.reload(), 1200); return; }
-    if (m.type === 'init') { S.log = m.log; S.hist = m.hist; S.status = m.status; S.sys = m.sys; refresh(true); }
+    if (m.type === 'chat') { S.chat.push(m.e); if (S.chat.length > 300) S.chat.shift(); appendChat(m.e); return; }
+    if (m.type === 'init') { S.chat = m.chat || []; S.log = m.log; S.hist = m.hist; S.status = m.status; S.sys = m.sys; refresh(true); }
     else if (m.type === 'log') { S.log.push(m); if (S.log.length > 2000) S.log.shift(); appendLog(m); }
     else if (m.type === 'status') { S.status = m.status; refresh(); }
     else if (m.type === 'sample') { S.hist.push(m.pt); if (S.hist.length > 720) S.hist.shift(); S.status = m.status; S.sys = m.sys; refresh(); }
@@ -173,10 +174,11 @@ function refresh(full) {
   if (S.tab === 'overview') { updateTiles(); if (full) { const o = $('#mini'); if (o) fillLog(o); } }
   if (S.tab === 'players' && (full || Date.now() - lastFull > 1500)) { lastFull = Date.now(); renderOnline(); }
   if (S.tab === 'console' && full) fillLog($('#logbig'));
+  if (S.tab === 'chat' && full) fillChat();
 }
 function renderTab() {
   const m = $('#main'); if (!m) return; document.body.classList.remove('fit');
-  ({ overview: tabOverview, console: tabConsole, players: tabPlayers, mods: tabMods, backups: tabBackups, updates: tabUpdates, health: tabHealth, files: tabFiles, settings: tabSettings })[S.tab || 'overview'](m);
+  ({ overview: tabOverview, console: tabConsole, players: tabPlayers, chat: tabChat, mods: tabMods, backups: tabBackups, updates: tabUpdates, health: tabHealth, files: tabFiles, settings: tabSettings })[S.tab || 'overview'](m);
   controls();
 }
 
@@ -203,6 +205,43 @@ async function drawSpark() {
   else if (job && job.phase === 'failed') h += `<p class="badc" style="margin:0">⚠️ ${esc(job.error)}</p>`;
   o.innerHTML = h;
 }
+
+// ---------------- chat ----------------
+// What players say in game, with their faces; messages typed here show in game as [Console].
+function chatHtml(e) {
+  const t = `<span class="ct">${esc(fmtTime(e.t))}</span>`;
+  if (e.kind === 'join' || e.kind === 'leave') return `<div class="cm sys">${t}${headImg(e.name)}<span><b>${esc(e.name)}</b> ${e.kind === 'join' ? 'joined the game' : 'left the game'}</span></div>`;
+  if (e.kind === 'server') return `<div class="cm srv">${t}<span class="cn">[Server]</span><span>${esc(e.text)}</span></div>`;
+  if (e.kind === 'me') return `<div class="cm me">${t}<span class="cn">[${esc(e.name)}]</span><span>${esc(e.text)}</span></div>`;
+  return `<div class="cm">${t}${headImg(e.name)}<span><b class="cn">${esc(e.name)}</b> ${esc(e.text)}</span></div>`;
+}
+function fillChat() {
+  const o = $('#chatlog'); if (!o) return;
+  o.innerHTML = (S.chat || []).map(chatHtml).join('') || '<p class="empty">No chat yet. Messages players type in game show up here.</p>';
+  o.scrollTop = o.scrollHeight;
+}
+function appendChat(e) {
+  const o = $('#chatlog'); if (!o) return;
+  const stick = o.scrollHeight - o.scrollTop - o.clientHeight < 60;
+  if (o.querySelector('.empty')) o.innerHTML = '';
+  o.insertAdjacentHTML('beforeend', chatHtml(e)); while (o.childElementCount > 300) o.firstChild.remove();
+  if (stick) o.scrollTop = o.scrollHeight;
+}
+function tabChat(m) {
+  m.innerHTML = `<div class="head2"><h2>${ic('feather', '💬', 'h')}In-game chat</h2><span class="mute" style="font-size:13px">Since the console started</span></div>
+    <div class="card chatbox"><div id="chatlog" class="chatlog" aria-live="polite"></div>
+    <form class="row" id="chatf"><input id="chatin" placeholder="Message everyone in the game" maxlength="256" autocomplete="off" style="flex:1 1 200px"><button class="go">Send</button></form></div>
+    <p class="mute" style="font-size:13px;margin-top:8px">Your messages show in game as <b style="color:#c9952b">[Console]</b>. Players' chat also stays in the Console tab.</p>`;
+  fillChat(); fitChat();
+  $('#chatf').onsubmit = tryIt(async e => { e.preventDefault(); const v = $('#chatin').value.trim(); if (!v) return; await api('POST', `/api/servers/${S.cur}/chat`, { text: v }); $('#chatin').value = ''; $('#chatin').focus(); });
+}
+// the chat fills the window like the console does
+function fitChat() {
+  const o = $('#chatlog'); if (!o) return; o.style.height = '300px';
+  const main = o.closest('main') || document.body, extra = main.getBoundingClientRect().bottom + window.scrollY - window.innerHeight;
+  o.style.height = Math.max(240, 300 - extra - 8) + 'px'; o.scrollTop = o.scrollHeight;
+}
+addEventListener('resize', () => { if (S.tab === 'chat') fitChat(); });
 
 // ---------------- mods ----------------
 // Every mod with its own logo and a few of its items, read from the mod files. Switch mods off/on.
