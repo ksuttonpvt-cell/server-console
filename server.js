@@ -14,7 +14,7 @@ const winstats = require('./lib/winstats');
 const art = require('./lib/art');
 const { Sleeper, wakePolicy, serverIcon } = require('./lib/sleeper');
 const IDLE_UNIT = Number(process.env.MCD_IDLE_UNIT_MS) || 60000;     // one minute (tests make it shorter)
-const IDLE_DEFAULTS = { memSaver: false, trimMinutes: 10, sleep: false, sleepMinutes: 30 };
+const IDLE_DEFAULTS = { memSaver: false, trimMinutes: 10, sleep: false, sleepMinutes: 30, wakeEveryHours: 0 };
 const HOSTS = path.join(__dirname, 'data', 'hosts');      // where server keepers say how to reach them
 const USE_HOST = process.env.MCD_NO_KEEPER !== '1';
 
@@ -354,6 +354,8 @@ class Mc {
   // Called every 15 s: notices when nobody is playing, frees memory and puts the server to sleep.
   idleTick(now = Date.now()) {
     const I = this.idle;
+    // scheduled wake-up: let farms and machines run for a while, then it falls asleep again
+    if (this.state === 'sleeping' && I.sleep && +I.wakeEveryHours > 0 && this.sleptAt && now - this.sleptAt >= I.wakeEveryHours * 60 * IDLE_UNIT && !this.busy) return this.scheduledWake();
     if (this.state !== 'running' || this.players.size || this.busy || this.restarting || this.updating || !this.child || this.child.pending) { this.emptySince = null; return; }
     if (!this.emptySince) { this.emptySince = now; return; }
     const empty = now - this.emptySince;
@@ -384,10 +386,18 @@ class Mc {
     try { await sl.start(); } catch (e) { this.info(`Sleep mode: couldn't listen on port ${port} (${e.code || e.message}), so the server is just off.`); this.s.asleep = false; save(); return this.setState('stopped'); }
     this.sleeper = sl; this.s.asleep = true; this.sleptAt = this.sleptAt || Date.now(); save(); this.setState('sleeping'); this.pushStatus(true);
     this.info(`💤 Sleeping. Anyone who tries to join${addr ? ` ${addr}` : ''} wakes it up.`);
+    if (this.quietWake) { this.quietWake = false; return; }      // back to sleep after a scheduled wake-up: no alert
     discord('sleep', this.s, `Nobody played for ${this.idle.sleepMinutes} minutes, so it's sleeping to save power.\nJust join${addr ? ` \`${addr}\`` : ''} to wake it up (takes a few minutes), or use \`/start\`.`, `💤 ${this.s.name} is sleeping`);
   }
   async leaveSleep() { if (!this.sleeper) return; const sl = this.sleeper; this.sleeper = null; this.sleptAt = null; this.s.asleep = false; save(); await sl.close(); }
+  scheduledWake() {
+    this.quietWake = true;     // no Discord alerts for this wake-up or the sleep after it, unless someone joins
+    this.info(`⏰ Scheduled wake-up (every ${this.idle.wakeEveryHours} hours): running until nobody has been on for ${this.idle.sleepMinutes} minutes.`);
+    activity.add({ who: 'scheduled wake-up', action: 'wake server', server: this.s.name });
+    this.start().catch(e => this.info(e.message));
+  }
   wake(name) {
+    this.quietWake = false;
     this.info(`⏰ ${name} tried to join, so the server is waking up.`);
     activity.add({ who: `${name} (joined while asleep)`, action: 'wake server', server: this.s.name });
     discord('sleep', this.s, `**${name}** tried to join, so it's starting up. Back in a few minutes!`, `⏰ ${this.s.name} is waking up`);
@@ -453,10 +463,11 @@ class Mc {
     if (/Done \([\d.,]+s\)!/.test(l) && this.state === 'starting') {
       this.readyAt = Date.now(); this.lastCrash = null; this.setState('running'); setTimeout(() => this.poll(), 1500);
       const secs = Math.round((this.readyAt - this.startedAt) / 1000), addr = this.s.address || cfg.discord.address;
-      if (this.restarting) { this.restarting = false; discord('start', this.s, `Daily restart finished. Back online${addr ? ` at \`${addr}\`` : ''}.`, `Server is back - ${this.s.name}`); }
+      if (this.quietWake) {}
+      else if (this.restarting) { this.restarting = false; discord('start', this.s, `Daily restart finished. Back online${addr ? ` at \`${addr}\`` : ''}.`, `Server is back - ${this.s.name}`); }
       else discord('start', this.s, `${this.s.name} is online (took ${secs}s).${addr ? ` Join at \`${addr}\`.` : ''}`);
     } else if ((m = l.match(/\]:\s*([A-Za-z0-9_]{2,16}) joined the game/))) {
-      this.players.add(m[1]); this.stats.join(m[1]); this.playedSinceBackup = true; this.send({ type: 'status', status: this.status() }); this.pushStatus(true);
+      this.players.add(m[1]); this.stats.join(m[1]); this.playedSinceBackup = true; this.quietWake = false; this.send({ type: 'status', status: this.status() }); this.pushStatus(true);
       discord('join', this.s, `Players online: ${this.players.size}${this.maxPlayers ? '/' + this.maxPlayers : ''}`, `${m[1]} joined`);
     } else if ((m = l.match(/\]:\s*([A-Za-z0-9_]{2,16}) left the game/))) {
       this.players.delete(m[1]); this.stats.leave(m[1]); this.send({ type: 'status', status: this.status() }); this.pushStatus(true);
@@ -1449,6 +1460,7 @@ R('PUT', '/api/servers/(\\w+)', async (req, res, url, [id]) => {
     const I = { ...IDLE_DEFAULTS, ...(s.idle || {}) };
     for (const k of ['memSaver', 'sleep']) if (k in b.idle) I[k] = !!b.idle[k];
     for (const k of ['trimMinutes', 'sleepMinutes']) if (k in b.idle) { const n = Math.round(+b.idle[k]); if (!(n >= 1 && n <= 1440)) throw new Error('Pick between 1 and 1440 minutes.'); I[k] = n; }
+    if ('wakeEveryHours' in b.idle) { const h = +b.idle.wakeEveryHours || 0; if (h < 0 || h > 48) throw new Error('Wake it up every 1 to 48 hours, or 0 for never.'); I.wakeEveryHours = h; }
     if (!I.sleep && s.asleep) { const p = procs.get(s.id); if (p) p.stop(); }
     s.idle = I;
   }

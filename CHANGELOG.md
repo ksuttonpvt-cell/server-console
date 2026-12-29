@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.4.0 — scheduled wake-ups
+
+- **While asleep, wake up every N hours** (Server settings → When nobody is playing): the
+  server starts by itself and runs until nobody has been on for your sleep-mode minutes, then
+  falls asleep again. Keeps farms, machines and crops going now and then. 0 = never.
+- These scheduled wake-ups (and the sleep after them) don't post in Discord; they show in the
+  activity log. If someone joins while it's awake, it's a normal wake-up again.
+
 ## 2.3.0 — in-game chat, Find lag fixed
 
 - **In-game chat page** (💬 Chat in the side bar): what players say, with their faces, plus joins,
