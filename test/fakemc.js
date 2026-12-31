@@ -22,6 +22,24 @@ process.stdin.on('data', d => {
     else if (cmd.startsWith('join ')) { const n = cmd.slice(5); players.add(n); say(`${n} joined the game`); }
     else if (cmd.startsWith('leave ')) { const n = cmd.slice(6); players.delete(n); say(`${n} left the game`); }
     else if (cmd.startsWith('lag ')) tps = +cmd.slice(4);
+    else if (cmd.startsWith('chunky')) {
+      if (fs.existsSync('mods/nochunky')) say('Unknown or incomplete command, see below for error');
+      else if (cmd.startsWith('chunky radius')) { global.cr = +cmd.split(' ')[2]; say(`[Chunky] Radius changed to ${global.cr}.`); }
+      else if (cmd === 'chunky start') {
+        const total = Math.pow(Math.ceil(global.cr * 2 / 16), 2); let done = 0; global.cpaused = false;
+        say(`[Chunky] Task started in minecraft:overworld for the square region centered at 0, 0 with radius ${global.cr}.`);
+        clearInterval(global.ct); global.ct = setInterval(() => {
+          if (global.cpaused) return; done = Math.min(total, done + Math.ceil(total / 6));
+          if (done >= total) { clearInterval(global.ct); say(`[Chunky] Task finished for minecraft:overworld. Processed: ${total} chunks (100.00%), Total time: 0:00:03`); }
+          else say(`[Chunky] Task running for minecraft:overworld. Processed: ${done} chunks (${(done / total * 100).toFixed(2)}%), ETA: 0:00:0${Math.max(1, 6 - Math.round(done / total * 6))}, Rate: 1234.5 cps, Current: 3, -4`);
+        }, 700);
+      }
+      else if (cmd === 'chunky pause') { global.cpaused = true; say('[Chunky] Task paused for minecraft:overworld.'); }
+      else if (cmd === 'chunky continue') { global.cpaused = false; say('[Chunky] Task continuing for minecraft:overworld.'); }
+      else if (cmd === 'chunky cancel') say("[Chunky] Cancelled tasks cannot be continued. If you are sure you want to cancel, type 'chunky confirm'.");
+      else if (cmd === 'chunky confirm') { clearInterval(global.ct); say('[Chunky] Task cancelled for minecraft:overworld.'); }
+      else say('[Chunky] ok');
+    }
     else if (cmd.startsWith('chat ')) { const [n, ...w] = cmd.slice(5).split(' '); say(`<${n}> ${w.join(' ')}`); }
     else if (cmd.startsWith('spark profiler')) {
       if (fs.existsSync('mods/nospark')) say('Unknown or incomplete command, see below for error');

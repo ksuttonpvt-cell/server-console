@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.5.0 — pregenerate the world
+
+- **Pregenerate the world** (Health & problems): generates the land around spawn ahead of time
+  with Chunky (included in All the Mods packs), so exploring doesn't lag the server. Pick the
+  size (1,000 to 20,000 blocks, with time and disk estimates) and the world (Overworld, Nether,
+  End); watch live progress (percent, chunks, time left, speed); pause, continue or cancel.
+- **Pauses by itself while players are online** (optional, on by default) and carries on when
+  they've left; carries on after a restart; sleep mode waits until it's finished.
+- Discord tells you when it's done (new alert type, on by default).
+
 ## 2.4.0 — scheduled wake-ups
 
 - **While asleep, wake up every N hours** (Server settings → When nobody is playing): the

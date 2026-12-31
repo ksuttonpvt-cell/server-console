@@ -102,6 +102,7 @@ function openServer(id) {
     // after a console update the page reloads itself so it matches the new version
     if ((m.type === 'init' || m.type === 'reload') && m.v) { if (S.pageVersion && S.pageVersion !== m.v) { toast(`Server Console updated to ${m.v}. Reloading…`); setTimeout(() => location.reload(), 1200); return; } S.pageVersion = m.v; }
     if (m.type === 'reload') { toast('The page was updated. Reloading…'); setTimeout(() => location.reload(), 1200); return; }
+    if (m.type === 'pregen') { drawPregen(m.pregen); return; }
     if (m.type === 'chat') { S.chat.push(m.e); if (S.chat.length > 300) S.chat.shift(); appendChat(m.e); return; }
     if (m.type === 'init') { S.chat = m.chat || []; S.log = m.log; S.hist = m.hist; S.status = m.status; S.sys = m.sys; refresh(true); }
     else if (m.type === 'log') { S.log.push(m); if (S.log.length > 2000) S.log.shift(); appendLog(m); }
@@ -190,6 +191,48 @@ const shareLog = tryIt(async what => {
   try { await navigator.clipboard.writeText(j.url); } catch {}
   prompt('Here is the link (already copied). Paste it in Discord or a help forum:', j.url);
 });
+
+// ---------------- world pregeneration ----------------
+const PG_SIZES = [[1000, '1,000 blocks (quick test)'], [2500, '2,500 blocks'], [5000, '5,000 blocks (recommended)'], [10000, '10,000 blocks'], [20000, '20,000 blocks (huge)']];
+const pgChunks = r => Math.pow(Math.ceil(r * 2 / 16), 2);
+async function drawPregen(live) {
+  const o = $('#pgcard'); if (!o) return;
+  let j = { pregen: live };
+  if (live === undefined) { try { j = await api('GET', `/api/servers/${S.cur}/pregen`); } catch { return; } S.pgInfo = j; } else j = { ...(S.pgInfo || {}), pregen: live };
+  const P = j.pregen, on = S.status?.state === 'running', active = P && ['starting', 'running', 'paused', 'interrupted'].includes(P.phase);
+  let h = `<h3>${ic('map', '🗺️', 'h')}Pregenerate the world</h3>
+    <p class="mute" style="margin:0">Generates the land around spawn ahead of time with <b>Chunky</b>, so exploring new areas doesn't lag the server. It uses a lot of CPU, so by default it pauses while anyone is playing and carries on when they've left, and after restarts.</p>`;
+  if (active) {
+    const pct = P.percent || 0, label = { starting: 'Starting…', running: 'Generating', paused: P.pausedByPlayers ? 'Paused: players are online' : 'Paused', interrupted: 'Waiting for the server to start' }[P.phase];
+    h += `<div><div class="row" style="justify-content:space-between"><b>${esc(label)}</b><span class="mute">${pct.toFixed(1)}% · ${(P.chunks || 0).toLocaleString()} / ${P.total.toLocaleString()} chunks${P.eta && P.phase === 'running' ? ` · about ${esc(P.eta)} left` : ''}${P.rate && P.phase === 'running' ? ` · ${Math.round(P.rate)} chunks/s` : ''}</span></div>
+      <div class="meter" style="height:12px;margin-top:6px"><i style="width:${Math.min(100, pct).toFixed(1)}%"></i></div>
+      <p class="mute" style="font-size:13px;margin:6px 0 0">${P.radius.toLocaleString()} blocks around spawn in <code>${esc(P.world)}</code> · started ${esc(fmtDate(P.startedAt))} by ${esc(P.who)}</p></div>
+      <div class="row">${P.phase === 'paused' ? `<button class="sm go" data-pg="continue">Continue now</button>` : `<button class="sm" data-pg="pause" ${P.phase !== 'running' ? 'disabled' : ''}>Pause</button>`}<button class="sm ghost" data-pg="cancel">Cancel</button></div>`;
+  } else {
+    if (P && P.phase === 'done') h += `<p style="margin:0">✅ <b>Done:</b> ${P.radius.toLocaleString()} blocks around spawn (${(P.chunks || 0).toLocaleString()} chunks${P.took ? `, ${esc(P.took)}` : ''}), ${esc(fmtDate(P.endedAt))}.</p>`;
+    if (P && P.phase === 'failed') h += `<p class="badc" style="margin:0">⚠️ ${esc(P.error)}</p>`;
+    if (P && P.phase === 'cancelled') h += `<p class="mute" style="margin:0">The last one was cancelled ${esc(fmtDate(P.endedAt))}.</p>`;
+    h += `<div class="grid"><label>How far around spawn<select id="pgr">${PG_SIZES.map(([v, n]) => `<option value="${v}" ${v === 5000 ? 'selected' : ''}>${n}</option>`).join('')}</select><span class="hint" id="pghint"></span></label>
+      <label>World<select id="pgw"><option value="minecraft:overworld">Overworld</option><option value="minecraft:the_nether">Nether</option><option value="minecraft:the_end">The End</option></select></label></div>
+      <label class="chk"><input type="checkbox" id="pgp" checked>Pause while players are online (recommended)</label>
+      <div class="row"><button class="go" id="pggo" ${on ? '' : 'disabled title="Start the server first"'}>${ic('map', '🗺️')}Start pregenerating</button>${on ? '' : '<span class="mute" style="font-size:13px">Start the server first.</span>'}${j.hasChunky === false ? '<span class="warnc" style="font-size:13px">Chunky wasn\'t found in the mods folder; it will be tried anyway.</span>' : ''}</div>`;
+  }
+  o.innerHTML = h;
+  // modded servers generate about 20-60 chunks a second; a generated chunk takes about 8 KB on disk
+  const dur = sec => sec < 3600 ? `${Math.max(1, Math.round(sec / 60))} min` : `${(sec / 3600).toFixed(sec < 36000 ? 1 : 0)} h`;
+  const hint = () => { const r = +$('#pgr').value, c = pgChunks(r); $('#pghint').textContent = `About ${c.toLocaleString()} chunks: roughly ${dur(c / 60)}–${dur(c / 20)} of generating, and about ${(c * 8 / 1048576).toFixed(1)} GB of disk space.`; };
+  if ($('#pgr')) { $('#pgr').onchange = hint; hint(); }
+  $('#pggo') && ($('#pggo').onclick = tryIt(async () => {
+    const r = +$('#pgr').value;
+    if (!await confirmDlg(`Pregenerate ${r.toLocaleString()} blocks?`, `About ${pgChunks(r).toLocaleString()} chunks. The server stays up and can be played on; generating uses a lot of CPU while it runs.`, 'Start', 'go')) return;
+    S.pgInfo = { ...(S.pgInfo || {}), ...(await api('POST', `/api/servers/${S.cur}/pregen`, { radius: r, world: $('#pgw').value, pauseForPlayers: $('#pgp').checked })) };
+    toast('Pregeneration started'); drawPregen(S.pgInfo.pregen);
+  }));
+  $$('[data-pg]').forEach(b => b.onclick = tryIt(async () => {
+    const a = b.dataset.pg; if (a === 'cancel' && !await confirmDlg('Cancel the pregeneration?', 'What is generated so far is kept; the rest is not generated. A cancelled run cannot be continued later, but you can start a new one.', 'Cancel it', 'stop')) return;
+    drawPregen((await api('POST', `/api/servers/${S.cur}/pregen`, { action: a })).pregen);
+  }));
+}
 
 // the lag profile's progress and result
 async function drawSpark() {
@@ -588,7 +631,7 @@ async function tabHealth(m) {
   const disk = d => d ? `<div class="row" style="justify-content:space-between"><span>${esc(d.root)}</span><b class="${d.free / 1073741824 < h.minFreeGB ? 'badc' : ''}">${gb(d.free)} free of ${gb(d.total)}</b></div><div class="meter"><i style="width:${(100 - d.free / d.total * 100).toFixed(0)}%"></i></div>` : '<p class="mute">Unknown</p>';
   const javaOk = me.javaNeeded ? h.javas.some(j => j.major === me.javaNeeded) || h.platform !== 'win32' : true;
   m.innerHTML = `<div class="two"><div class="card"><div class="head2"><h2>Problems</h2><span class="mute" style="font-size:13px">${an ? 'From ' + esc(an.source) + (an.time ? ' · ' + esc(fmtDate(an.time)) : '') : ''}</span></div>
-      <div class="list">${prob}${share}${lagCard}</div>
+      <div class="list">${prob}${share}${lagCard}<div class="card stack" id="pgcard" style="margin-top:16px"></div></div>
       ${running && an && an.items.some(i => i.action) ? '<p class="mute" style="font-size:13px">Stop the server to use the fix buttons.</p>' : ''}
       ${pr.disabled.length ? `<h3 style="margin-top:18px">Disabled mods</h3><p class="mute" style="font-size:13px">Moved to the <code>mods-disabled</code> folder. Enable one to move it back.</p><div class="list">${pr.disabled.map(f => `<div><span class="grow mono" style="font-size:14px">${esc(f)}</span><button class="sm" data-en="${esc(f)}" ${running ? 'disabled' : ''}>Enable</button></div>`).join('')}</div>` : ''}</div>
     <div class="stack"><div class="card"><h3>Disk space</h3>${disk(me.disk)}<p class="mute" style="font-size:13px;margin-top:8px">Backups for this server: ${gb(me.backups)}. Discord warns you below ${h.minFreeGB} GB free.</p></div>
@@ -602,7 +645,7 @@ async function tabHealth(m) {
   $$('[data-en]').forEach(b => b.onclick = tryIt(async () => { await api('POST', `/api/servers/${S.cur}/enable-mod`, { file: b.dataset.en }); toast('Enabled ' + b.dataset.en); tabHealth(m); }));
   $$('[data-share]').forEach(b => b.onclick = () => shareLog(b.dataset.share));
   $('#sparkgo').onclick = tryIt(async () => { await api('POST', `/api/servers/${S.cur}/spark`, { seconds: +$('#sparksec').value }); toast('Spark is watching the server…'); drawSpark(); });
-  drawSpark();
+  drawSpark(); drawPregen();
 }
 
 // ---------------- files ----------------
@@ -704,7 +747,7 @@ async function tabSettings(m) {
 }
 
 // ---------------- global settings ----------------
-const EVENTS = [['start', 'Server came online'], ['stop', 'Server stopped'], ['crash', 'Server crashed (with the reason)'], ['join', 'Player joined'], ['leave', 'Player left'], ['backup', 'Backup finished'], ['daily', 'Daily restart started'], ['lag', 'Server is lagging'], ['disk', 'Disk space is low'], ['update', 'New pack version / update done'], ['signup', 'Sign-up requests'], ['sleep', 'Sleep mode: going to sleep and waking up']];
+const EVENTS = [['start', 'Server came online'], ['stop', 'Server stopped'], ['crash', 'Server crashed (with the reason)'], ['join', 'Player joined'], ['leave', 'Player left'], ['backup', 'Backup finished'], ['daily', 'Daily restart started'], ['lag', 'Server is lagging'], ['disk', 'Disk space is low'], ['update', 'New pack version / update done'], ['signup', 'Sign-up requests'], ['sleep', 'Sleep mode: going to sleep and waking up'], ['pregen', 'World pregeneration finished']];
 // the "Console updates" card: what's new, Update now, Undo, and progress while it installs
 function drawCU(c) {
   const o = $('#custate'); if (!o) return; $('#cuver').textContent = 'Version ' + c.version;
