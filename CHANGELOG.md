@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.6.0 — CPU priority
+
+- **CPU priority** per server (Server settings): normal, above normal (recommended for big builds)
+  or high. Windows gives the Minecraft server CPU time before other programs on the PC, so games
+  or browsers don't slow its tick. Applies straight away, and again after restarts. It doesn't add
+  cores: see `docs/research/Using more CPU cores in ATM10.md` for what does and doesn't help.
+
 ## 2.5.0 — pregenerate the world
 
 - **Pregenerate the world** (Health & problems): generates the land around spawn ahead of time

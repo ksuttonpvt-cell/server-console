@@ -285,6 +285,28 @@ class Mc {
     this.write('tellraw @a ' + JSON.stringify(['', { text: `[${from}] `, color: 'gold' }, { text }]));
     this.addChat({ kind: 'me', name: from, text });
   }
+  // ---------- CPU priority ----------
+  // Tells the operating system to give this server CPU time before other programs (games,
+  // browsers) on the same PC. It doesn't add cores; it stops other programs taking time from the tick.
+  applyPriority(why = '') {
+    const level = ['normal', 'above', 'high'].includes(this.s.priority) ? this.s.priority : 'normal';
+    const pid = this.child && this.child.pid; if (!pid || this.child.pending) return;
+    if (WIN) {
+      const cls = { normal: 'Normal', above: 'AboveNormal', high: 'High' }[level];
+      const tree = this.directJava ? '' : `$all=Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId; $i=0; while($i -lt $ids.Count){ $ids += @($all | ?{ $_.ParentProcessId -eq $ids[$i] } | %{ $_.ProcessId }); $i++ }; `;
+      execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `$ids=@(${pid}); ${tree}$n=0; foreach($x in $ids){ try { (Get-Process -Id $x -ErrorAction Stop).PriorityClass = '${cls}'; $n++ } catch {} }; "set $n"`], { windowsHide: true, timeout: 30000 }, (err, out) => {
+        if (err || !/set [1-9]/.test(String(out))) { if (level !== 'normal') this.info(`CPU priority: couldn't set it (${err ? String(err.message).split('\n')[0] : 'process not found'}).`); return; }
+        if (level !== 'normal' || why === 'changed') this.info(`CPU priority: ${{ normal: 'normal', above: 'above normal', high: 'high' }[level]}${why ? ` (${why})` : ''}.`);
+      });
+    } else {
+      const nice = { normal: 0, above: -5, high: -10 }[level], ids = [pid];
+      try { const kids = {}; for (const d of fs.readdirSync('/proc')) { if (!/^\d+$/.test(d)) continue; try { const pp = +fs.readFileSync(`/proc/${d}/stat`, 'utf8').split(') ')[1].split(' ')[1]; (kids[pp] = kids[pp] || []).push(+d); } catch {} } for (let i = 0; i < ids.length; i++) ids.push(...(kids[ids[i]] || [])); } catch {}
+      execFile('renice', ['-n', String(nice), '-p', ...ids.map(String)], err => {
+        if (err) { if (level !== 'normal') this.info('CPU priority: couldn\'t set it (on Linux the console needs to run as root for a higher priority).'); return; }
+        if (level !== 'normal' || why === 'changed') this.info(`CPU priority: ${level === 'normal' ? 'normal' : level === 'above' ? 'above normal' : 'high'}${why ? ` (${why})` : ''}.`);
+      });
+    }
+  }
   // ---------- world pregeneration (Chunky) ----------
   // Generates the land ahead of time, so exploring doesn't lag the server. Pauses by itself while
   // players are online (optional) and carries on after restarts.
@@ -499,6 +521,7 @@ class Mc {
     this.directJava = !plan.shell;
     runState.setChild(this.s.id, child.pid, { hint: plan.label, keeper: !!child.isHost, direct: this.directJava });
     this.wire(child);
+    if (this.s.priority && this.s.priority !== 'normal') { this.applyPriority(); setTimeout(() => this.child === child && this.applyPriority(), 15000); }
   }
   wire(child) {
     const onData = kind => { let buf = ''; return d => { buf += d.toString(); let i; while ((i = buf.indexOf('\n')) >= 0) { this.line(buf.slice(0, i).replace(/\r$/, ''), kind); buf = buf.slice(i + 1); } }; };
@@ -514,6 +537,7 @@ class Mc {
     this.loader = this.loader || findArgsFile(this.dir)?.loader || (wantedNeoForge(this.dir) ? 'neoforge' : null);
     this.directJava = !this.s.customCmd;
     runState.setChild(this.s.id, child.pid, { keeper: true, direct: this.directJava });
+    if (this.s.priority && this.s.priority !== 'normal') setTimeout(() => this.child === child && this.applyPriority('reconnected'), 2000);
     this.wire(child);
     if (child.ready) { this.readyAt = Date.now(); this.setState('running'); setTimeout(() => this.poll(), 1500); } else { this.readyAt = null; this.setState('starting'); }
     this.info('Reconnected to the running server. It kept running while the console restarted.');
@@ -1533,6 +1557,11 @@ R('PUT', '/api/servers/(\\w+)', async (req, res, url, [id]) => {
     s.idle = I;
   }
   if ('autoSpark' in b) s.autoSpark = !!b.autoSpark;
+  if ('priority' in b) {
+    if (!['normal', 'above', 'high'].includes(b.priority)) throw new Error('Pick normal, above normal or high priority.');
+    const was = s.priority || 'normal'; s.priority = b.priority;
+    if (was !== b.priority) { const p = procs.get(s.id); if (p && p.child) p.applyPriority('changed'); }
+  }
   if ('autoStart' in b) {
     s.autoStart = !!b.autoStart;
     // two servers on the same port can't both start: keep only this one
