@@ -551,7 +551,7 @@ class Mc {
     if (Date.now() < this.suppressUntil && POLL_RE.test(l)) return this.parsePoll(l);
     this.push(l, kind); this.parsePoll(l);
     let m;
-    if ((m = l.match(/Starting minecraft server version ([\w.\-]+)/))) this.mcVersion = m[1];
+    if ((m = l.match(/Starting minecraft server version ([\w.\-]+)/))) { this.mcVersion = m[1]; if (this.s.mcVersion !== m[1]) { this.s.mcVersion = m[1]; save(); } }
     if (/Done \([\d.,]+s\)!/.test(l) && this.state === 'starting') {
       this.readyAt = Date.now(); this.lastCrash = null; this.setState('running'); setTimeout(() => this.poll(), 1500);
       const secs = Math.round((this.readyAt - this.startedAt) / 1000), addr = this.s.address || cfg.discord.address;
@@ -1855,6 +1855,37 @@ R('POST', '/api/servers/(\\w+)/pregen', async (req, res, url, [id]) => {
   const p = srv(id), b = await body(req);
   if (b.action) p.pregenControl(b.action, webWho(req)); else { p.pregenStart(b, webWho(req)); logAct(webWho(req), 'start pregeneration', p.s, `${b.radius} blocks`); }
   json(res, 200, { pregen: p.s.pregen });
+});
+
+// ---------- install a helper mod (Chunky, spark) from Modrinth ----------
+// Only these two, server-side only (players don't need them). The right build for the server's
+// loader and Minecraft version, checked against Modrinth's SHA-1, saved into the mods folder.
+const HELPER_MODS = { chunky: { slug: 'chunky', id: 'chunky', name: 'Chunky' }, spark: { slug: 'spark', id: 'spark', name: 'spark' } };
+function mcVersionOf(p) {
+  if (p.mcVersion || p.s.mcVersion) return p.mcVersion || p.s.mcVersion;      // remembered from the server's last start
+  const neo = wantedNeoForge(p.dir) || (findArgsFile(p.dir) || {}).version;      // NeoForge 21.1.268 is Minecraft 1.21.1; 26.1.2.x is 26.1.2
+  if (neo) { const v = String(neo).split('.'); return +v[0] >= 26 ? v.slice(0, 3).join('.').replace(/\.0$/, '') : `1.${v[0]}${v[1] && v[1] !== '0' ? '.' + v[1] : ''}`; }
+  return null;
+}
+R('POST', '/api/servers/(\\w+)/install-mod', async (req, res, url, [id]) => {
+  const p = srv(id), { mod } = await body(req), M = HELPER_MODS[mod]; if (!M) throw new Error('Only Chunky and spark can be installed this way.');
+  if (modsOf(p).some(m => m.enabled && String(m.id).toLowerCase() === M.id)) throw new Error(`${M.name} is already installed.`);
+  const loader = (p.loader || (wantedNeoForge(p.dir) ? 'neoforge' : '') || '').toLowerCase(), mc = mcVersionOf(p);
+  if (!['neoforge', 'forge', 'fabric', 'quilt'].includes(loader) || !mc) throw new Error(`Couldn't tell which loader and Minecraft version this server uses. Start it once, then try again.`);
+  const API = process.env.MCD_MODRINTH || 'https://api.modrinth.com/v2', UA = { 'user-agent': 'server-console' };
+  const q = `${API}/project/${M.slug}/version?loaders=${encodeURIComponent(JSON.stringify([loader]))}&game_versions=${encodeURIComponent(JSON.stringify([mc]))}`;
+  const r = await fetch(q, { headers: UA, signal: AbortSignal.timeout(20000) }); if (!r.ok) throw new Error(`Modrinth answered ${r.status}. Try again in a minute.`);
+  const list = await r.json(), v = list.find(x => x.version_type === 'release') || list[0];
+  if (!v) throw new Error(`${M.name} has no ${loader} build for Minecraft ${mc} yet.`);
+  const f = v.files.find(x => x.primary) || v.files[0];
+  if (!f || !/\.jar$/i.test(f.filename) || !/^[\w.+-]+$/.test(f.filename)) throw new Error('Modrinth sent an unexpected file.');
+  const d = await fetch(f.url, { headers: UA, signal: AbortSignal.timeout(120000) }); if (!d.ok) throw new Error(`The download failed (${d.status}).`);
+  const buf = Buffer.from(await d.arrayBuffer());
+  if (crypto.createHash('sha1').update(buf).digest('hex') !== String(f.hashes && f.hashes.sha1)) throw new Error(`${f.filename} didn't download correctly (its check didn't match). Nothing was installed.`);
+  fs.mkdirSync(path.join(p.dir, 'mods'), { recursive: true }); fs.writeFileSync(path.join(p.dir, 'mods', f.filename), buf);
+  modScans.delete(p.s.id); p.info(`Installed ${M.name} ${v.version_number} (${f.filename}). Restart the server to load it.`);
+  logAct(webWho(req), `install ${M.name}`, p.s, `${v.version_number} for ${loader} ${mc}`);
+  json(res, 200, { ok: true, file: f.filename, version: v.version_number, mc, loader, needsRestart: p.state !== 'stopped' && p.state !== 'crashed' });
 });
 
 R('GET', '/api/activity', async (req, res) => json(res, 200, { items: activity.recent(300) }));

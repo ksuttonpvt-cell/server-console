@@ -192,6 +192,23 @@ const shareLog = tryIt(async what => {
   prompt('Here is the link (already copied). Paste it in Discord or a help forum:', j.url);
 });
 
+// "This server doesn't have X: Install it" (Chunky, spark), from Modrinth
+function installBox(mod, name) {
+  return `<div class="callout" style="margin-top:4px"><b>${esc(name)} isn't installed on this server.</b><div class="mute" style="font-size:14px">The console can download the right version from Modrinth into the mods folder. It's server-side only: players don't need it.</div>
+    <div class="row" style="margin-top:8px"><button class="sm go" data-install="${mod}">${ic('chest_minecart', '⬇️')}Install ${esc(name)}</button><span class="mute" style="font-size:13px" data-installst="${mod}"></span></div></div>`;
+}
+function bindInstall() {
+  $$('[data-install]').forEach(b => b.onclick = tryIt(async () => {
+    const mod = b.dataset.install, st = $(`[data-installst="${mod}"]`); b.disabled = true; st.textContent = 'Downloading…';
+    try {
+      const r = await api('POST', `/api/servers/${S.cur}/install-mod`, { mod });
+      st.innerHTML = `✅ Installed ${esc(r.version)} for Minecraft ${esc(r.mc)}.${r.needsRestart ? ' <b>Restart the server</b> to load it.' : ' It loads the next time the server starts.'}`;
+      if (r.needsRestart) st.insertAdjacentHTML('beforeend', ` <button class="sm yel" id="instrestart">Restart now</button>`);
+      $('#instrestart') && ($('#instrestart').onclick = tryIt(async () => { if (!await confirmDlg('Restart the server?', 'Players get a warning, then the server restarts with the new mod.', 'Restart', 'go')) return; await api('POST', `/api/servers/${S.cur}/restart`); toast('Restarting…'); }));
+    } catch (e) { b.disabled = false; st.textContent = ''; throw e; }
+  }));
+}
+
 // ---------------- world pregeneration ----------------
 const PG_SIZES = [[1000, '1,000 blocks (quick test)'], [2500, '2,500 blocks'], [5000, '5,000 blocks (recommended)'], [10000, '10,000 blocks'], [20000, '20,000 blocks (huge)']];
 const pgChunks = r => Math.pow(Math.ceil(r * 2 / 16), 2);
@@ -215,7 +232,7 @@ async function drawPregen(live) {
     h += `<div class="grid"><label>How far around spawn<select id="pgr">${PG_SIZES.map(([v, n]) => `<option value="${v}" ${v === 5000 ? 'selected' : ''}>${n}</option>`).join('')}</select><span class="hint" id="pghint"></span></label>
       <label>World<select id="pgw"><option value="minecraft:overworld">Overworld</option><option value="minecraft:the_nether">Nether</option><option value="minecraft:the_end">The End</option></select></label></div>
       <label class="chk"><input type="checkbox" id="pgp" checked>Pause while players are online (recommended)</label>
-      <div class="row"><button class="go" id="pggo" ${on ? '' : 'disabled title="Start the server first"'}>${ic('map', '🗺️')}Start pregenerating</button>${on ? '' : '<span class="mute" style="font-size:13px">Start the server first.</span>'}${j.hasChunky === false ? '<span class="warnc" style="font-size:13px">Chunky wasn\'t found in the mods folder; it will be tried anyway.</span>' : ''}</div>`;
+      <div class="row"><button class="go" id="pggo" ${on ? '' : 'disabled title="Start the server first"'}>${ic('map', '🗺️')}Start pregenerating</button>${on ? '' : '<span class="mute" style="font-size:13px">Start the server first.</span>'}</div>${j.hasChunky === false ? installBox('chunky', 'Chunky') : ''}`;
   }
   o.innerHTML = h;
   // modded servers generate about 20-60 chunks a second; a generated chunk takes about 8 KB on disk
@@ -228,6 +245,7 @@ async function drawPregen(live) {
     S.pgInfo = { ...(S.pgInfo || {}), ...(await api('POST', `/api/servers/${S.cur}/pregen`, { radius: r, world: $('#pgw').value, pauseForPlayers: $('#pgp').checked })) };
     toast('Pregeneration started'); drawPregen(S.pgInfo.pregen);
   }));
+  bindInstall();
   $$('[data-pg]').forEach(b => b.onclick = tryIt(async () => {
     const a = b.dataset.pg; if (a === 'cancel' && !await confirmDlg('Cancel the pregeneration?', 'What is generated so far is kept; the rest is not generated. A cancelled run cannot be continued later, but you can start a new one.', 'Cancel it', 'stop')) return;
     drawPregen((await api('POST', `/api/servers/${S.cur}/pregen`, { action: a })).pregen);
@@ -242,11 +260,11 @@ async function drawSpark() {
   if (go) go.disabled = !j.running || (job && job.phase === 'running');
   let h = '';
   if (!j.running) h = '<p class="mute" style="margin:0">Start the server to profile it.</p>';
-  else if (!j.hasSpark && !(job && job.phase === 'done')) h = '<p class="warnc" style="margin:0">The spark mod wasn\'t found in the mods folder. All the Mods packs include it; it will be tried anyway.</p>';
+  else if (!j.hasSpark && !(job && job.phase === 'done')) h = installBox('spark', 'spark');
   if (job && job.phase === 'running') { const left = Math.max(0, Math.ceil((job.startedAt + job.seconds * 1000 - Date.now()) / 1000)); h = `<p style="margin:0"><b>⏳ Watching the server…</b> ${left ? `${left} s left` : 'uploading the report'} <span class="mute">(started by ${esc(job.who)})</span></p><div class="meter"><i style="width:${Math.min(100, (Date.now() - job.startedAt) / (job.seconds * 10)).toFixed(0)}%"></i></div>`; clearTimeout(drawSpark.t); drawSpark.t = setTimeout(drawSpark, 2000); }
   else if (job && job.phase === 'done') h += `<p style="margin:0">✅ <b>Report ready</b> <span class="mute">(${esc(fmtDate(job.startedAt))}, ${job.seconds} s, ${esc(job.who)})</span>: <a href="${esc(job.url)}" target="_blank" rel="noopener">${esc(job.url)}</a></p><p class="mute" style="font-size:13px;margin:4px 0 0">Open it and look at the biggest entries at the top. Also posted in your Discord alerts.</p>`;
   else if (job && job.phase === 'failed') h += `<p class="badc" style="margin:0">⚠️ ${esc(job.error)}</p>`;
-  o.innerHTML = h;
+  o.innerHTML = h; bindInstall();
 }
 
 // ---------------- chat ----------------

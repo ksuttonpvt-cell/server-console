@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.7.0 — install Chunky and spark with one click
+
+- **Install Chunky / Install spark:** when a server doesn't have them, the Pregenerate and Find
+  lag cards offer to install them. The console picks the right build for the server's loader and
+  Minecraft version from Modrinth, checks the download, saves it in the mods folder and offers
+  to restart. Both are server-side only; players don't need them.
+- The console remembers each server's Minecraft version from its last start.
+
 ## 2.6.0 — CPU priority
 
 - **CPU priority** per server (Server settings): normal, above normal (recommended for big builds)
